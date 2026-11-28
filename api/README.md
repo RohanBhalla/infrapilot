@@ -56,9 +56,11 @@ The OpenAPI spec is at `/openapi.json`; the frontend can be built against it.
   reply's `type` says what happened:
   - `answer`: a question (or a pasted error), answered from the docs with citations
   - `clarification`: a task is missing required details; `questions` lists them, one per detail
-  - `confirmation`: unsure it's a task, so it asks first
+  - `confirmation`: unsure it's a task, so it asks first (also "Delete your sandbox?")
   - `ready`: all details known; `params` has them, with defaults filled in
   - `out_of_scope`: not something InfraPilot does
+  - `teardown`: "delete my site": after the user says yes, their sandbox is being deleted (the same
+    teardown as `POST /requests/{id}/teardown`), or they have none to delete
 - **Follow-ups:** the classifier also rewrites each message as a standalone question
   ("and on Fargate?" → "How do I deploy to ECS on Fargate?"), shown as `standalone_question`.
 - **Task state** (`dialog`) is saved with the session, so answers to clarification questions

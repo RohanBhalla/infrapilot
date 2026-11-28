@@ -24,6 +24,11 @@ FALSE = {"false", "no", "n", "0", "off"}
 # A language named in the message, e.g. "Python", "node 22", "Python 3.13".
 LANGUAGE_WORDS = re.compile(r"\b(python|node(?:\.?js)?|typescript|javascript)(?:\s*(\d+(?:\.\d+)?))?\b", re.I)
 
+# Answers to "delete your sandbox?". Anything else keeps it and is handled as a new message.
+YES_WORDS = r"(yes|y|yep|yeah|sure|ok|okay|confirm|do it|delete it|go ahead|please)"
+YES_REPLY = re.compile(rf"{YES_WORDS}([\s,.!]+{YES_WORDS})*[\s.!]*", re.I)
+NO_REPLY = re.compile(r"(no|n|nope|cancel|keep it|don'?t( delete it)?|stop)[\s.!,]*(thanks|thank you)?[\s.!]*", re.I)
+
 OUT_OF_SCOPE = ("I can help with AWS infrastructure and CI/CD: answering questions about GitHub Actions, "
                 "CloudFormation, CDK, ECS, EKS, Lambda, S3 static sites and Docker, and setting those up "
                 "for you. What would you like to do?")
@@ -133,6 +138,9 @@ def step(message: str, state: DialogState, classification: Classification, versi
     if intent.kind != "task" and state.awaiting_confirmation:
         _reset(state)  # the user didn't confirm the task; drop it
 
+    if intent.kind == "teardown":  # leaves an unfinished task alone, like a question
+        return Turn(type="teardown", teardown="ask", state=state, **base)
+
     if intent.kind == "other":
         return Turn(type="out_of_scope", message=OUT_OF_SCOPE, state=state, **base)
 
@@ -201,6 +209,12 @@ class Assistant:
         self.classifier, self.versions, self.repos = classifier, versions, repos  # repos: GitHubReader
 
     def handle(self, message: str, state: DialogState, history=()) -> Turn:
+        if state.teardown_id:  # we just asked "delete your sandbox?"
+            answer = _teardown_answer(message)
+            if answer:
+                return Turn(type="teardown", teardown=answer, intent="teardown", confidence=1.0,
+                            standalone_question=message, state=state)
+            state.teardown_id = None  # something else: keep the sandbox, handle the message as usual
         repo = None
         ref = find_repo(message) if self.repos else None
         last = state.repo or {}
@@ -212,3 +226,12 @@ class Assistant:
             log.warning("classifier failed (%s); treating the message as a question", exc)
             c = Classification("qa", 0.0, message)
         return step(message, state, c, self.versions, repo)
+
+
+def _teardown_answer(message: str) -> str | None:
+    text = message.strip()
+    if YES_REPLY.fullmatch(text):
+        return "confirmed"
+    if NO_REPLY.fullmatch(text):
+        return "cancelled"
+    return None

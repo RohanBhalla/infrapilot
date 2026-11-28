@@ -67,16 +67,18 @@ details of that task, keep the task's intent.
 3. Questions about how something works or how to do something are qa, even when they are about \
 deploying. Use a task intent only when the user asks InfraPilot to create, set up, generate, write \
 or deploy something for them.
-4. A pasted error or log, or a report that something failed, is explain_failure. Put the key error \
+4. Asking InfraPilot to delete, remove or tear down the user's sandbox, deployed site or function is \
+teardown. Asking how to delete something in AWS is qa.
+5. A pasted error or log, or a report that something failed, is explain_failure. Put the key error \
 lines in error_text, copied exactly (at most about 1500 characters). error_text is only for actual \
 error output (messages, codes, log lines). If the user just says something failed without showing \
 the error, leave error_text out.
-5. Extract every value the user stated or clearly implied in the latest message ("my React app" means \
+6. Extract every value the user stated or clearly implied in the latest message ("my React app" means \
 framework=react, "512 MB" means memory_mb=512), even when other details are still missing. \
 Never fill in defaults or guess. Use the listed option values exactly, true/false for yes/no, and \
 digits for numbers. Only use slots that belong to the chosen intent.
-6. confidence (0 to 1): how sure you are about the intent.
-7. standalone_question: the latest message rewritten so it makes sense without the conversation. \
+7. confidence (0 to 1): how sure you are about the intent.
+8. standalone_question: the latest message rewritten so it makes sense without the conversation. \
 Keep tool names, versions, error messages and code identifiers exactly as written. If it is already \
 standalone, copy it."""
 

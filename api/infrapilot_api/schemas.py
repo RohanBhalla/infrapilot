@@ -42,10 +42,11 @@ class Message(BaseModel):
 
 class MessageOut(BaseModel):
     session_id: str
-    type: Literal["answer", "clarification", "confirmation", "ready", "out_of_scope"] = Field(
+    type: Literal["answer", "clarification", "confirmation", "ready", "out_of_scope", "teardown"] = Field(
         description="answer: from the docs, with citations. clarification: questions for missing details. "
-                    "confirmation: check the task before starting. ready: all details known. "
-                    "out_of_scope: not something InfraPilot does.")
+                    "confirmation: check the task (or deleting a sandbox) before starting. ready: all "
+                    "details known. out_of_scope: not something InfraPilot does. teardown: a sandbox "
+                    "is being deleted, or there's none to delete.")
     message: Message = Field(description="The assistant's reply")
     intent: str
     confidence: float

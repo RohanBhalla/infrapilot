@@ -246,6 +246,7 @@ export default function App() {
       setMessages((current) => [...current, userMessage, reply.message]);
       setLatestReply(reply);
       if (reply.plan) setPlans((current) => ({ ...current, [reply.message.id]: reply.plan as Plan }));
+      if (reply.type === "teardown") void loadRequests(); // the card starts showing the teardown
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Your message could not be sent.");

@@ -50,7 +50,8 @@ export type ReplyType =
   | "clarification"
   | "confirmation"
   | "ready"
-  | "out_of_scope";
+  | "out_of_scope"
+  | "teardown";
 
 export type Validation = {
   tool: string;

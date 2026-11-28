@@ -7,12 +7,12 @@ out what the user wants and, for tasks, whether there's enough detail to build i
 message ──► classifier (1 structured model call) ──► dialog rules (plain code) ──► reply type
             intent, confidence, details,                merge + validate details     answer | clarification |
             standalone question                         ask only for what's missing  confirmation | ready |
-                                                                                     out_of_scope
+                                                                                     out_of_scope | teardown
 ```
 
 | File | What it does |
 |---|---|
-| `intents.py` | The 8 intents and each task's details (slots): type, allowed values, required or not, default, question to ask. Defaults like the Node version or Lambda runtime come from the version registry. |
+| `intents.py` | The 9 intents and each task's details (slots): type, allowed values, required or not, default, question to ask. Defaults like the Node version or Lambda runtime come from the version registry. |
 | `classifier.py` | One OpenAI call with structured output (JSON schema). Returns intent, confidence, extracted details and the message rewritten as a standalone question (used for search, replacing the old follow-up rewrite). |
 | `dialog.py` | Decides the reply. Questions go to RAG; tasks ask for missing **required** details in one round and state the defaults; low confidence on a new task asks for confirmation; all details known means **ready**. |
 | `state.py` | `DialogState` (saved with the chat session) and `Turn` (one reply). |
@@ -24,6 +24,9 @@ Rules enforced in code, not left to the model:
 - A question mid-task is answered without losing the task; a new task starts fresh; confirming means
   repeating the same task; declining drops it.
 - If the classifier call fails, the message is treated as a plain question.
+- **"Delete my site"** (`teardown`) returns `teardown="ask"`; the Chat API finds the user's sandbox
+  and asks. While that question is open, a plain "yes" or "no" is answered without the model;
+  anything else drops the question and is handled as usual.
 - Details found in a linked repo never override the user's own words, and the reply says what was
   found ("From github.com/acme/web I found: framework: react; source dir: dist."). A private or
   missing repo, or a slow GitHub, just means the usual questions.
