@@ -33,7 +33,7 @@ class Slot:
 class Intent:
     name: str
     description: str
-    kind: Literal["answer", "task", "other"]
+    kind: Literal["answer", "task", "teardown", "other"]
     slots: tuple[Slot, ...] = field(default_factory=tuple)
 
     def slot(self, name: str) -> Slot | None:
@@ -178,6 +178,8 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
         Slot("max_nodes", "int", "Maximum number of nodes", "How many nodes at most?", default=3, min=1, max=20),
         REGION,
     )),
+    Intent("teardown", "Delete (tear down) the user's running InfraPilot sandbox, e.g. \"delete my site\" or "
+           "\"tear down my sandbox\". Not a question about how deleting works.", "teardown"),
     Intent("other", "Anything outside InfraPilot's scope (AWS infrastructure and CI/CD), or chit-chat.", "other"),
 ]}
 

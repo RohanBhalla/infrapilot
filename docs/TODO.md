@@ -4,7 +4,7 @@ What's left to build, in the order we plan to do it. Update this file in the sam
 work: tick the box and add the PR number. Details for each item are in the
 [development plan](DEVELOPMENT_PLAN.md) and the [decisions](decisions/).
 
-Last updated: 2026-11-27
+Last updated: 2026-11-28
 
 ## Now: users' own sites ([decision 006](decisions/006-user-code.md))
 
@@ -39,7 +39,7 @@ Last updated: 2026-11-27
 - [ ] Step 7.3: GitHub Actions target, commit or PR to a team sample repo (GitHub token in SSM)
 - [ ] Step 7.4: Container on ECS, with CodeBuild building the sample image. **Paid while running (~$0.015/hour): ask first.** Team-only
 - [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
-- [ ] Step 8: tear down from the chat ("delete my site")
+- [ ] Step 8: tear down from the chat ("delete my site"): built and tested locally (#25); deploy and try it on the live site
 - [ ] Feature 4.3: `explain_failure` eval (≥ 25 real failure logs) and the EKS generator
 
 ## Later: hardening and demo (Phases 5 and 6)

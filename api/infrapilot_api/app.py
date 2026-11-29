@@ -36,6 +36,7 @@ def create_app(service=None, store: SessionStore | None = None, assistant=None) 
                        (lambda llm: assistant) if assistant else build_assistant, plans=plans)
     uploads = InMemorySiteUploads()
     deploys = DeployService(InMemoryRequestStore(), plans, DryRunDeployer(), uploads=uploads)
+    chat.deploys = deploys  # "delete my site" in the chat
 
     def call(fn, *args):  # also used for DeployService, whose errors are ChatErrors too
         try:

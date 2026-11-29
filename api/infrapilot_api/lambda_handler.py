@@ -64,6 +64,7 @@ deployer = StepFunctionsDeployer(os.environ["DEPLOY_STATE_MACHINE"], os.environ[
 deploys = DeployService(DynamoRequestStore(os.environ["REQUESTS_TABLE"]), plans, deployer,
                         os.environ.get("SANDBOX_BOUNDARY_ARN", ""), S3SiteUploads(bucket) if bucket else None) \
     if os.environ.get("REQUESTS_TABLE") else None
+chat.deploys = deploys  # "delete my site" in the chat
 
 
 def _deploys() -> DeployService:

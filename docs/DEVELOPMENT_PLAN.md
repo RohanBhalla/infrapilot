@@ -460,6 +460,7 @@ Each target gets the E2E test above.
 
 **8. Teardown from chat (Pair A, optional)**
 - A `teardown` intent: "delete my site" → list the user's active sandboxes → confirm → the same teardown endpoint.
+- **Status (2026-11-28): built** (#25). The chat finds the user's one sandbox, says what it is (its summary and link) and asks; "yes" runs `DeployService.teardown`, which checks the owner and status again. "No", or any other message, keeps it. Intent eval: 127 cases, intent and action accuracy 100%, including 5 teardown requests and 2 "how do I delete…" questions that stay `qa`.
 
 **Cost:** CodeBuild ≈ $0.005/build minute (free tier for `general1.small` if the account still qualifies); Step Functions within the free tier; static site and Lambda sandboxes ≈ $0; ECS ≈ $0.015/hour while running. No new paid services.
 
