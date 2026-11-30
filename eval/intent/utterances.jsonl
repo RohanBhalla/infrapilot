@@ -125,3 +125,5 @@
 {"id": "td-05", "message": "I don't need the sandbox anymore, get rid of it", "expect": {"intent": "teardown", "action": ["teardown"], "params": {}}}
 {"id": "td-06", "message": "How do I delete a CloudFormation stack that's stuck in DELETE_FAILED?", "expect": {"intent": "qa", "action": ["answer"], "params": {}}}
 {"id": "td-07", "message": "How do I empty an S3 bucket before deleting it?", "expect": {"intent": "qa", "action": ["answer"], "params": {}}}
+{"id": "ctr-17", "message": "Dockerfile for my Go API on port 8080, push it to ECR, but no GitHub Actions workflow", "expect": {"intent": "containerize", "action": ["ready"], "params": {"language": "go", "app_port": 8080, "push_to_ecr": true, "ci_deploy": false}}}
+{"id": "ctr-18", "message": "Containerize my Flask app on port 5000 and run it on Fargate. I'll push images myself, skip the CI pipeline", "expect": {"intent": "containerize", "action": ["ready"], "params": {"language": "python", "app_port": 5000, "deploy_to_ecs": true, "ci_deploy": false}}}
