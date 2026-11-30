@@ -23,6 +23,11 @@ from .sessions import SessionStore, new_message_id
 log = logging.getLogger(__name__)
 
 
+# What a sandbox is, in the chat's "Delete your ...?" question.
+SANDBOX_NAMES = {"deploy_static_site": "static site", "deploy_lambda": "Lambda function",
+                 "containerize": "container image repository"}
+
+
 class ChatError(Exception):
     status = 500
 
@@ -163,10 +168,10 @@ class ChatService:
             return "Your sandbox is already being deleted."
         state.teardown_id = active.id
         links = [v for v in active.outputs.values() if v.startswith("http")]
-        what = f"**{active.summary}**" + (f" ({links[0]})" if links else "")
+        what = SANDBOX_NAMES.get(active.intent, "sandbox") + (f" at {links[0]}" if links else "")
         if active.status == "failed":
             what += ", whose deploy failed"
-        return (f"Delete your sandbox for {what}? Everything in it is deleted, and this can't be undone. "
+        return (f"Delete your {what}? Everything in it is deleted, and this can't be undone. "
                 "Reply **yes** to delete it, or **no** to keep it.")
 
     def _plan(self, turn, text: str) -> tuple[Plan | None, str]:
