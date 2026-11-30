@@ -32,7 +32,7 @@ Last updated: 2026-11-30
 - [ ] Lambda sandbox with the other triggers (API Gateway, schedule, S3) from the website
 - [x] Dockerfile + ECR-only plan in the sandbox (2026-11-27): repository created and deleted
 - [x] Keep every checker part warm: the ping only loaded the CloudFormation checks, so a plan with a Dockerfile took ~15 s and its checks showed "skipped" (fixed in #22, deployed: the same container plan now shows all five checks passed)
-- [ ] Container plans always include a GitHub Actions workflow, even when the user says no; add a `ci_deploy` choice like the other generators
+- [x] Container plans always included a GitHub Actions workflow, even when the user said no: added a `ci_deploy` choice like the other generators (#27). Without it, the setup steps say how to push the image by hand; both plans pass every check on the AWS validator
 
 ## Later: deploy plan (Features 4.2 and 4.3)
 
@@ -40,7 +40,7 @@ Last updated: 2026-11-30
 - [ ] Step 7.4: Container on ECS, with CodeBuild building the sample image. **Paid while running (~$0.015/hour): ask first.** Team-only
 - [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
 - [x] Step 8: tear down from the chat ("delete my site") (#25, deployed 2026-11-30). AWS run: "nothing running", "still being created", "no" kept it, "yes" deleted it (stack gone, no lock left)
-  - [ ] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26)
+  - [x] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26, deployed and checked on AWS 2026-11-30)
 - [ ] Feature 4.3: `explain_failure` eval (≥ 25 real failure logs) and the EKS generator
 
 ## Later: hardening and demo (Phases 5 and 6)

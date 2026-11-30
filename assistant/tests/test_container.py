@@ -146,3 +146,30 @@ def test_every_combination_passes_every_linter_in_the_image(language, push, ecs)
     body = json.loads(urllib.request.urlopen(req, timeout=60).read())
     assert all(v["status"] == "pass" for v in body["validations"]), body
     assert {"hadolint", "checkov"} <= {v["tool"] for v in body["validations"]}
+
+
+@pytest.mark.parametrize("ecs", [False, True])
+def test_no_workflow_means_no_workflow_and_no_github_role(ecs):
+    plan = plan_for("node", True, ecs, ci_deploy=False)
+    assert [f.path for f in plan.files] == ["Dockerfile", ".dockerignore", ct.TEMPLATE_PATH]
+    t = template(plan)
+    assert "GitHubDeployRole" not in t["Resources"] and "GitHubRepository" not in (t.get("Parameters") or {})
+    assert "DeployRoleArn" not in t["Outputs"] and ("Service" in t["Resources"]) == ecs
+    assert "GitHub Actions" not in plan.summary and not any("OIDC" in s for s in plan.setup)
+    assert any("docker buildx build --platform linux/arm64" in s for s in plan.setup)
+    assert any("ImageTag=v1" in s for s in plan.setup) == ecs
+    assert any("CAPABILITY_IAM" in s for s in plan.setup) == ecs  # only ECS creates roles
+    assert not any("oidc" in c.url.lower() or "openid" in c.url.lower() for c in plan.citations)
+
+
+def test_the_workflow_is_still_the_default():
+    plan = plan_for("python", True, False)
+    assert ct.WORKFLOW_PATH in [f.path for f in plan.files] and "GitHubDeployRole" in template(plan)["Resources"]
+
+
+@needs_linters
+@pytest.mark.parametrize("ecs", [False, True])
+def test_no_workflow_plans_pass_the_local_linters(ecs):
+    plan = plan_for("go", True, ecs, ci_deploy=False)
+    status = {v.tool: v.status for v in plan.validations}
+    assert status["cfn-lint"] == "pass" and "actionlint" not in status and "version-pins" not in status

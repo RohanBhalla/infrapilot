@@ -1,6 +1,7 @@
 """Dockerfile generator (plan C10): a Dockerfile and .dockerignore for a Node, Python, Java or Go app,
-plus, optionally, an ECR repository and an ECS Fargate service as a CloudFormation template and a
-GitHub Actions workflow that builds the image and rolls it out on every push.
+plus, optionally, an ECR repository and an ECS Fargate service as a CloudFormation template and
+(unless `ci_deploy` is no) a GitHub Actions workflow that builds the image and rolls it out on every
+push. Without the workflow, the setup steps say how to build and push the image by hand.
 
 Deterministic, like the other generators. The Dockerfile builds in two stages so the final image
 only has what's needed to run, starts from a current official image (mirrored on ECR Public, so CI
@@ -476,8 +477,9 @@ def generate(params: dict, versions: dict | None = None) -> Plan | None:
     version = _versions(v)[language]
     ecs = _is_yes(params.get("deploy_to_ecs"))
     push = _is_yes(params.get("push_to_ecr", True)) or ecs
+    ci = push and _is_yes(params.get("ci_deploy", True))
     if ecs and not _is_yes(params.get("push_to_ecr", True)):
-        notes.append("ECS needs the image in ECR, so the workflow pushes it there too.")
+        notes.append("ECS needs the image in ECR, so " + ("the workflow pushes" if ci else "you push") + " it there too.")
     region = str(params.get("region") or "us-east-1").strip()
     if not re.fullmatch(r"[a-z]{2}(-gov)?-[a-z]+-\d", region):
         notes.append(f"`{region}` isn't an AWS region name, so I used us-east-1.")
@@ -486,12 +488,13 @@ def generate(params: dict, versions: dict | None = None) -> Plan | None:
     files = [PlanFile(path=DOCKERFILE_PATH, content=_dockerfile(language, port, start, version), language="dockerfile"),
              PlanFile(path=IGNORE_PATH, content=_dockerignore(language), language="text")]
     if push:
-        files += [PlanFile(path=TEMPLATE_PATH, content=_template(language, port, ecs, ci=True)),
-                  PlanFile(path=WORKFLOW_PATH, content=_workflow(ecs, region, v))]
+        files.append(PlanFile(path=TEMPLATE_PATH, content=_template(language, port, ecs, ci)))
+    if ci:
+        files.append(PlanFile(path=WORKFLOW_PATH, content=_workflow(ecs, region, v)))
 
     image = "my-app"
     setup = []
-    if push:
+    if ci:
         setup += ["The GitHub OIDC identity provider in your AWS account (once per account): "
                   "`token.actions.githubusercontent.com` with audience `sts.amazonaws.com`.",
                   f"Create the stack: `aws cloudformation deploy --template-file {TEMPLATE_PATH} --stack-name {STACK} "
@@ -500,6 +503,19 @@ def generate(params: dict, versions: dict | None = None) -> Plan | None:
                   "Save the stack's `DeployRoleArn` output as the repository secret `AWS_ROLE_ARN`, and create a "
                   "`production` environment in the repo settings. Then push to main"
                   + (" to build the image and start the service." if ecs else " to build and push the image.")]
+    elif push:
+        uri = "<RepositoryUri output>"
+        setup += [f"Create the stack: `aws cloudformation deploy --template-file {TEMPLATE_PATH} --stack-name {STACK} "
+                  f"--region {region}" + (" --capabilities CAPABILITY_IAM" if ecs else "") + "`."
+                  + (" The service starts with no tasks." if ecs else ""),
+                  f"Sign in to ECR: `aws ecr get-login-password --region {region} | docker login --username AWS "
+                  f"--password-stdin <account id>.dkr.ecr.{region}.amazonaws.com`.",
+                  f"Build and push the image (arm64, like the {'service' if ecs else 'workflow would'}): "
+                  f"`docker buildx build --platform linux/arm64 -t {uri}:v1 --push .`. Tags can't be reused, so "
+                  "use a new tag (v2, v3, …) for each version."]
+        if ecs:
+            setup.append(f"Start the service with that image: run the create command again with "
+                         f"`--parameter-overrides ImageTag=v1`.")
     setup.append(f"Try it locally: `docker build -t {image} . && docker run --rm -p {port}:{port} {image}`, then "
                  f"open http://localhost:{port}.")
 
@@ -520,11 +536,11 @@ def generate(params: dict, versions: dict | None = None) -> Plan | None:
                      "Load Balancer (about $16/month) for a fixed address and HTTPS.")
         notes.append("Deleting the stack removes the service, the network and the repository with its images.")
 
-    docs = DOCS + (ECR_DOCS + OIDC_DOCS if push else []) + (ECS_DOCS if ecs else [])
+    docs = DOCS + (ECR_DOCS if push else []) + (OIDC_DOCS if ci else []) + (ECS_DOCS if ecs else [])
     used = sorted({a for f in files for a, _ in pins.USES.findall(f.content)})
     plan = Plan(
         intent="containerize", params=params, files=files,
-        summary=_summary(language, port, push, ecs),
+        summary=_summary(language, port, push, ecs, ci),
         setup=setup, notes=notes,
         citations=docs + [Source(title=f"{a} releases", url=pins.source_url(a, v)) for a in used],
         estimated_cost_note=_cost(push, ecs),
@@ -544,12 +560,12 @@ def _cost(push: bool, ecs: bool) -> str | None:
     return None
 
 
-def _summary(language: str, port: int, push: bool, ecs: bool) -> str:
+def _summary(language: str, port: int, push: bool, ecs: bool, ci: bool) -> str:
     parts = [f"A two-stage `{DOCKERFILE_PATH}` for your {language} app on port {port} that runs as a normal user "
              f"and checks the port is answering, plus a `{IGNORE_PATH}`."]
     if push:
         parts.append(f"A CloudFormation template (`{TEMPLATE_PATH}`) with a private ECR repository"
                      + (" and an ECS Fargate service on arm64" if ecs else "")
-                     + f", and a GitHub Actions workflow (`{WORKFLOW_PATH}`) that builds the image for arm64 and "
-                     + ("pushes it, then rolls it out" if ecs else "pushes it") + " on every push to main.")
+                     + ("." if not ci else f", and a GitHub Actions workflow (`{WORKFLOW_PATH}`) that builds the image for arm64 and "
+                     + ("pushes it, then rolls it out" if ecs else "pushes it") + " on every push to main."))
     return " ".join(parts)

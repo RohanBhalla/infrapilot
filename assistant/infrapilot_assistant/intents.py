@@ -131,6 +131,8 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
              default=True),
         Slot("deploy_to_ecs", "bool", "Run it as an ECS Fargate service", "Should I deploy it to ECS Fargate?",
              default=False),
+        Slot("ci_deploy", "bool", "Add a GitHub Actions workflow that builds and pushes the image on push",
+             "Should I add a GitHub Actions workflow that builds and pushes the image?", default=True),
         REGION,
     )),
     Intent("deploy_lambda", "Deploy a function to AWS Lambda.", "task", (
