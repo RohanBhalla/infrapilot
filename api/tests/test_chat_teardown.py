@@ -34,7 +34,9 @@ def test_delete_my_site_asks_then_yes_tears_it_down():
     client, sid, rid, clf = live_site(DELETE)
     asked = say(client, sid, "delete my site")
     assert asked["type"] == "confirmation" and asked["intent"] == "teardown"
-    assert "can't be undone" in asked["message"]["content"] and "Reply **yes**" in asked["message"]["content"]
+    text = asked["message"]["content"]
+    assert text.startswith("Delete your static site at http") or text.startswith("Delete your static site?")
+    assert "can't be undone" in text and "Reply **yes**" in text
 
     calls = clf.calls
     done = say(client, sid, "Yes, delete it.")
