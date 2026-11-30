@@ -40,7 +40,7 @@ Last updated: 2026-11-30
 - [ ] Step 7.4: Container on ECS, with CodeBuild building the sample image. **Paid while running (~$0.015/hour): ask first.** Team-only
 - [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
 - [x] Step 8: tear down from the chat ("delete my site") (#25, deployed 2026-11-30). AWS run: "nothing running", "still being created", "no" kept it, "yes" deleted it (stack gone, no lock left)
-  - [ ] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26)
+  - [x] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26, deployed and checked on AWS 2026-11-30)
 - [ ] Feature 4.3: `explain_failure` eval (≥ 25 real failure logs) and the EKS generator
 
 ## Later: hardening and demo (Phases 5 and 6)
