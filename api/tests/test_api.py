@@ -17,10 +17,11 @@ class FakeService:
         self.calls, self.fail = [], fail
         self.llm = None
 
-    def ask(self, question, filters=None, k=None):
+    def ask(self, question, filters=None, k=None, log=None):
         if self.fail:
             raise self.fail
         self.calls.append((question, filters))
+        self.logs = getattr(self, "logs", []) + [log]
         return Answer(question=question, text=f"Answer to: {question} [1]", refused=False,
                       citations=[Citation(n=1, title="Doc", url="https://example.com/doc", chunk_id="c1")],
                       model="fake", cost_usd=0.003)
@@ -116,7 +117,22 @@ def test_explain_failure_sends_error_text_to_search():
                                                {"error_text": "CannotPullContainerError: access denied"}))
     sid = new_session(client)
     client.post(f"/sessions/{sid}/messages", json={"content": "task failed: CannotPullContainerError: access denied"})
-    assert "CannotPullContainerError" in svc.calls[-1][0]
+    assert svc.logs[-1] == "CannotPullContainerError: access denied"  # searched and shown to the model
+
+
+def test_a_pasted_log_goes_to_the_answer_whole_even_when_asked_as_a_question():
+    paste = ("How do I fix all of these?\n\n$ hadolint Dockerfile\n"
+             "Dockerfile:3 DL3014 warning: Use the `-y` switch to avoid manual input `apt-get -y install <package>`\n"
+             "Dockerfile:3 DL3015 info: Avoid additional packages by specifying `--no-install-recommends`")
+    client, svc, _ = make(None, Classification("qa", 0.9, "How do I fix hadolint warnings?", {}))
+    sid = new_session(client)
+    r = client.post(f"/sessions/{sid}/messages", json={"content": paste}).json()
+    assert r["intent"] == "explain_failure" and svc.logs[-1] == paste
+    plain = "How do I cache npm?\nI use setup-node and want faster builds on every push."  # no tool output
+    make_client, svc2, _ = make(None, Classification("qa", 0.9, plain, {}))
+    sid2 = new_session(make_client)
+    assert make_client.post(f"/sessions/{sid2}/messages", json={"content": plain}).json()["intent"] == "qa"
+    assert svc2.logs[-1] is None
 
 
 def test_history_is_kept(setup):
@@ -137,7 +153,7 @@ def test_validation_errors(setup):
     client, *_ = setup
     sid = new_session(client)
     assert client.post(f"/sessions/{sid}/messages", json={"content": ""}).status_code == 422
-    assert client.post(f"/sessions/{sid}/messages", json={"content": "x" * 2001}).status_code == 422
+    assert client.post(f"/sessions/{sid}/messages", json={"content": "x" * 8001}).status_code == 422
     assert client.post(f"/sessions/{sid}/messages", json={"content": "q", "filters": {"url": "x"}}).status_code == 422
 
 

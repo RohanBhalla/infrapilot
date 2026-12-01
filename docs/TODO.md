@@ -41,7 +41,9 @@ Last updated: 2026-12-01
 - [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
 - [x] Step 8: tear down from the chat ("delete my site") (#25, deployed 2026-11-30). AWS run: "nothing running", "still being created", "no" kept it, "yes" deleted it (stack gone, no lock left)
   - [x] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26, deployed and checked on AWS 2026-11-30)
-- [ ] Feature 4.3: `explain_failure` eval (≥ 25 real failure logs) and the EKS generator
+- [x] Feature 4.3: explain pasted failures from the log itself (#30). On 31 real failure logs, the right cause went from 0.46 to 0.95.
+- [ ] Feature 4.3: commit the explain eval (31 logs, `infrapilot-eval explain`). It's kept locally for now.
+- [ ] Feature 4.3: the EKS generator
 
 ## Later: hardening and demo (Phases 5 and 6)
 

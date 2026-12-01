@@ -437,7 +437,7 @@ export default function App() {
                 }
               }}
               placeholder="Ask a question or describe what you want to set up…"
-              maxLength={2000}
+              maxLength={8000}
               rows={2}
               disabled={!ready || sending}
             />

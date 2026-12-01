@@ -26,7 +26,7 @@ class Filters(BaseModel):
 
 class MessageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    content: str = Field(min_length=1, max_length=2000, description="The user's message")
+    content: str = Field(min_length=1, max_length=8000, description="The user's message (long enough for a pasted log)")
     filters: Filters | None = None
 
 

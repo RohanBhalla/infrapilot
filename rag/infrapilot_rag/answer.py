@@ -7,7 +7,7 @@ import time
 from .config import CONFIG, RagConfig
 from .llm import ChatModel, cost
 from .models import Answer, Citation, Filters, RetrievedChunk
-from .prompt import REFUSAL, SYSTEM_PROMPT, build_user_message, is_refusal, parse_citations
+from .prompt import EXPLAIN_PROMPT, REFUSAL, SYSTEM_PROMPT, build_user_message, is_refusal, parse_citations
 from .retriever import Retriever
 from .versions import VersionRegistry
 
@@ -18,20 +18,25 @@ class AnswerService:
         self.retriever, self.llm, self.versions, self.cfg = retriever, llm, versions, cfg
 
     def ask(self, question: str, filters: Filters | None = None, k: int | None = None,
-            retrieved: list[RetrievedChunk] | None = None) -> Answer:
-        """`retrieved` lets a caller (the eval) reuse a search it already ran."""
+            retrieved: list[RetrievedChunk] | None = None, log: str | None = None) -> Answer:
+        """`retrieved` lets a caller (the eval) reuse a search it already ran. `log`: output the
+        user pasted from a failed build, deploy or scan; it's searched with the question and
+        given to the model as evidence (EXPLAIN_PROMPT)."""
         started = time.monotonic()
         search_cost = getattr(self.retriever, "query_cost_usd", 0.0) if retrieved is None else 0.0
         if retrieved is None:
-            retrieved = self.retriever.retrieve(question, filters, k)
+            query = f"{question}\n\nError output:\n{log[:1500]}" if log and log[:200] not in question else question
+            retrieved = self.retriever.retrieve(query, filters, k)
         chunks = [c for c in retrieved if c.score >= self.cfg.min_score]
-        facts = self.versions.relevant(question, "\n".join(c.text for c in chunks))
-        if not chunks and not facts:
+        facts = self.versions.relevant(f"{question}\n{log[:3000]}" if log else question,
+                                       "\n".join(c.text for c in chunks))
+        if not chunks and not facts and not log:
             # Nothing relevant: refuse without paying for an LLM call.
             return Answer(question=question, text=REFUSAL, refused=True, cost_usd=search_cost,
                           latency_ms=int((time.monotonic() - started) * 1000))
 
-        text, usage = self.llm.complete(SYSTEM_PROMPT, build_user_message(question, chunks, facts))
+        text, usage = self.llm.complete(EXPLAIN_PROMPT if log else SYSTEM_PROMPT,
+                                        build_user_message(question, chunks, facts, log))
         valid, invalid, cited_versions = parse_citations(text, len(chunks))
         return Answer(
             question=question,

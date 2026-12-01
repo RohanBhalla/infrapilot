@@ -90,12 +90,9 @@ class ChatService:
         turn = assistant.handle(body.content, session.dialog, session.messages)
         model, spent, citations, refused, text = None, turn.cost_usd, [], None, turn.message
         if turn.type == "answer":
-            question = turn.standalone_question
-            if turn.error_text and turn.error_text not in question:
-                question = f"{question}\n\nError output:\n{turn.error_text[:1500]}"
             filters = body.filters.model_dump(exclude_none=True) if body.filters else None
-            try:
-                ans = answers.ask(question, filters=filters)
+            try:  # a pasted failure goes along as evidence (rag EXPLAIN_PROMPT)
+                ans = answers.ask(turn.standalone_question, filters=filters, log=turn.error_text)
             except ValueError as exc:  # bad filter field
                 raise BadRequest(str(exc)) from exc
             except Exception as exc:
