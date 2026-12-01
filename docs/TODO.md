@@ -4,7 +4,7 @@ What's left to build, in the order we plan to do it. Update this file in the sam
 work: tick the box and add the PR number. Details for each item are in the
 [development plan](DEVELOPMENT_PLAN.md) and the [decisions](decisions/).
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
 
 ## Now: users' own sites ([decision 006](decisions/006-user-code.md))
 
@@ -29,7 +29,7 @@ Last updated: 2026-11-30
 - [x] Sign-in on the live site broke (localhost redirect baked into the build); fixed and deployed in #23
 
 - [x] Lambda sandbox with a function URL through the API (2026-11-27): deployed, URL returned the placeholder, torn down
-- [ ] Lambda sandbox with the other triggers (API Gateway, schedule, S3) from the website
+- [x] Lambda sandbox with the other triggers through the API (2026-12-01): API Gateway URL answered, an S3 upload ran the function, the every-minute schedule ran it each minute; each deleted from the chat
 - [x] Dockerfile + ECR-only plan in the sandbox (2026-11-27): repository created and deleted
 - [x] Keep every checker part warm: the ping only loaded the CloudFormation checks, so a plan with a Dockerfile took ~15 s and its checks showed "skipped" (fixed in #22, deployed: the same container plan now shows all five checks passed)
 - [x] Container plans always included a GitHub Actions workflow, even when the user said no: added a `ci_deploy` choice like the other generators (#27). Without it, the setup steps say how to push the image by hand; both plans pass every check on the AWS validator
