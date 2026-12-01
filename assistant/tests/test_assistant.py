@@ -161,3 +161,15 @@ def test_placeholder_values_are_rejected():
 def test_model_cannot_refuse_cost_on_its_own():
     t = step("I need a k8s cluster for testing", DialogState(), C("eks_cluster", params={"cost_ack": "false"}))
     assert t.type == "clarification" and t.questions[0].slot == "cost_ack"
+
+
+def test_pasted_tool_output_is_a_failure_to_explain_even_as_a_question():
+    paste = ("cfn-lint warns about my Lambda, should I care?\n\n$ cfn-lint template.yaml\n"
+             "W2531 Runtime 'nodejs16.x' was deprecated on '2024-06-12'.\ntemplate.yaml:15:7")
+    t = step(paste, DialogState(), C("qa"))
+    assert t.type == "answer" and t.intent == "explain_failure" and t.error_text == paste
+    yaml_question = "How do I add caching to this?\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest"
+    assert step(yaml_question, DialogState(), C("qa")).intent == "qa"  # YAML alone isn't a failure
+    short = step("ECS says CannotPullContainerError", DialogState(),
+                 C("explain_failure", params={"error_text": "CannotPullContainerError"}))
+    assert short.error_text == "CannotPullContainerError"  # one line: the model's copy is enough

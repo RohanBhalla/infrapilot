@@ -69,7 +69,9 @@ deploying. Use a task intent only when the user asks InfraPilot to create, set u
 or deploy something for them.
 4. Asking InfraPilot to delete, remove or tear down the user's sandbox, deployed site or function is \
 teardown. Asking how to delete something in AWS is qa.
-5. A pasted error or log, or a report that something failed, is explain_failure. Put the key error \
+5. A pasted error or log, or a report that something failed, is explain_failure. So is pasted \
+output from a linter or scanner (cfn-lint, actionlint, hadolint, checkov), even when the user asks \
+about it as a question ("should I care?", "how do I fix these?"). Put the key error \
 lines in error_text, copied exactly (at most about 1500 characters). error_text is only for actual \
 error output (messages, codes, log lines). If the user just says something failed without showing \
 the error, leave error_text out.

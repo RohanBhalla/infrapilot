@@ -467,6 +467,12 @@ Each target gets the E2E test above.
 #### Feature 4.3: Explain scan results and build failures + container/EKS generators (Pair A)
 - `explain_failure` intent: user pastes a failed GitHub Actions log, CodeBuild log, `checkov`/`trivy`/`cfn-lint` output, or ECS stopped-task reason. The assistant parses rule IDs and error codes, retrieves with a `doc_type in (rule, troubleshooting)` filter, and answers with the cause, the fix, and the pinned current versions.
 - **Eval:** `eval/explain/cases.jsonl`, ≥25 real failure logs (create them by breaking the sample apps on purpose). Metrics: correct root cause (judge + manual), the fix validates when applied, citation accuracy.
+- **Status (2026-12-01): explaining pasted failures improved** (#30). Tested on 31 real failure logs: cfn-lint, actionlint, hadolint, checkov, failed CloudFormation stacks and Lambda functions that crash. The eval is kept locally for now. Changes:
+  - A log pasted with a question above it is now treated as a failure to explain.
+  - The pasted output goes to the model as evidence, under its own Cause/Fix prompt.
+  - The chat now accepts 8,000 characters, so longer logs fit.
+  - Root cause went from 0.46 to 0.95, and intent from 0.87 to 1.00.
+  - The `doc_type` filter wasn't needed: the rule IDs in the log already find the right pages.
 - Generators for `containerize` (Dockerfile + ECR/ECS CDK) and `eks_cluster` (cluster + node group + autoscaler + Deployment/Service/HPA manifests), with `checkov`/`trivy` in the validation loop.
 
 **AWS used in Phase 4:** Step Functions, CodeBuild, CloudFormation, IAM (roles, permission boundaries, OIDC provider), CloudWatch Logs, DynamoDB, S3, SSM Parameter Store, ECR, ECS Fargate, (EKS + EC2 + ELB in test windows only), EventBridge Scheduler.

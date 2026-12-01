@@ -228,6 +228,26 @@ def test_refuses_without_llm_call_when_nothing_relevant(retriever, versions):
     assert ans.refused and ans.text == REFUSAL and llm.calls == []
 
 
+class SystemLLM(FakeLLM):
+    def complete(self, system: str, user: str):
+        self.system = system
+        return super().complete(system, user)
+
+
+def test_a_pasted_failure_is_evidence_with_its_own_prompt(retriever, versions):
+    from infrapilot_rag.prompt import EXPLAIN_PROMPT
+
+    log = "template.yaml:6:7 E3002 Additional properties are not allowed ('BucketNme' was unexpected)"
+    llm = SystemLLM("**Cause:** `BucketNme` is misspelled [L].")
+    cfg = replace(CONFIG, min_score=0.99)  # no excerpt is relevant: the log alone still gets an answer
+    ans = AnswerService(retriever, llm, versions, cfg).ask("Why does cfn-lint fail?", log=log)
+    assert llm.system == EXPLAIN_PROMPT and "<pasted_output>" in llm.calls[0] and log in llm.calls[0]
+    assert not ans.refused and ans.citations == [] and ans.invalid_citations == []  # [L] isn't an excerpt
+    plain = SystemLLM("Use cache [1].")
+    AnswerService(retriever, plain, versions).ask("cache npm dependencies")
+    assert plain.system == SYSTEM_PROMPT and "<pasted_output>" not in plain.calls[0]
+
+
 def test_model_refusal_detected(retriever, versions):
     ans = AnswerService(retriever, FakeLLM(REFUSAL), versions).ask("ECS task stopped error")
     assert ans.refused and ans.citations == []

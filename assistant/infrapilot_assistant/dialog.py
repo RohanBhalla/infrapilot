@@ -29,6 +29,21 @@ YES_WORDS = r"(yes|y|yep|yeah|sure|ok|okay|confirm|do it|delete it|go ahead|plea
 YES_REPLY = re.compile(rf"{YES_WORDS}([\s,.!]+{YES_WORDS})*[\s.!]*", re.I)
 NO_REPLY = re.compile(r"(no|n|nope|cancel|keep it|don'?t( delete it)?|stop)[\s.!,]*(thanks|thank you)?[\s.!]*", re.I)
 
+# Output from the tools and services InfraPilot covers: rule IDs (cfn-lint E3002, hadolint DL3008,
+# checkov CKV_AWS_24, actionlint's [rule] suffix), CloudFormation and Lambda failures. A message
+# with this in it is a failure to explain even when phrased as a question ("should I care?").
+TOOL_OUTPUT = re.compile(
+    r"\b[EWI]\d{4}\b|\bDL\d{4}\b|\bSC\d{4}\b|\bCKV2?_[A-Z]+_\d+|\b(CREATE|UPDATE|DELETE)_FAILED\b"
+    r"|ROLLBACK_(IN_PROGRESS|COMPLETE)|\berrorType\b|Runtime\.\w+Error|Sandbox\.Timedout|Task timed out"
+    r"|FAILED for resource|\.ya?ml:\d+:\d+:|Process completed with exit code [1-9]|\bnpm ERR!"
+    r"|CannotPullContainerError|ResourceInitializationError|Essential container in task exited")
+PASTE_CHARS = 6000  # the most of a paste the answer gets; the chat accepts 8000 characters
+
+
+def looks_like_tool_output(message: str) -> bool:
+    return "\n" in message.strip() and bool(TOOL_OUTPUT.search(message))
+
+
 OUT_OF_SCOPE = ("I can help with AWS infrastructure and CI/CD: answering questions about GitHub Actions, "
                 "CloudFormation, CDK, ECS, EKS, Lambda, S3 static sites and Docker, and setting those up "
                 "for you. What would you like to do?")
@@ -146,9 +161,15 @@ def step(message: str, state: DialogState, classification: Classification, versi
 
     if intent.kind == "answer":
         error_text = None
+        if intent.name == "qa" and looks_like_tool_output(message):
+            intent, c.intent = INTENTS["explain_failure"], "explain_failure"
+            base["intent"] = c.intent
         if intent.name == "explain_failure":
-            error_text = c.params.get("error_text") or (
-                message if len(message) > 120 or "\n" in message else None)
+            # A paste goes to the answer whole: the model's copy (error_text) can drop the line
+            # that matters. A short description ("ECS says CannotPullContainerError") stays as is.
+            pasted = "\n" in message.strip() and len(message) > 120
+            error_text = message[:PASTE_CHARS] if pasted else c.params.get("error_text") or (
+                message if len(message) > 120 else None)
             if not error_text:
                 slot = intent.slot("error_text")
                 return Turn(type="clarification", message=slot.question, state=state,
