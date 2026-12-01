@@ -474,6 +474,11 @@ Each target gets the E2E test above.
   - Root cause went from 0.46 to 0.95, and intent from 0.87 to 1.00.
   - The `doc_type` filter wasn't needed: the rule IDs in the log already find the right pages.
 - Generators for `containerize` (Dockerfile + ECR/ECS CDK) and `eks_cluster` (cluster + node group + autoscaler + Deployment/Service/HPA manifests), with `checkov`/`trivy` in the validation loop.
+- **Status (2026-12-01): EKS generator built** (#31, `generators/eks.py`). It's a CloudFormation template, not eksctl, like the other generators. Choices:
+  - Karpenter runs through **EKS Auto Mode**, so there's no Helm chart or controller IAM to maintain. A NodePool caps it at max_nodes.
+  - The Cluster Autoscaler uses a managed node group and EKS Pod Identity.
+  - Public subnets only (no NAT), a ClusterIP Service (no load balancer), and the API limited to `AdminCidr`.
+  - checkov now scans Kubernetes manifests. It's not deployed: EKS stays team-only, in scheduled test windows.
 
 **AWS used in Phase 4:** Step Functions, CodeBuild, CloudFormation, IAM (roles, permission boundaries, OIDC provider), CloudWatch Logs, DynamoDB, S3, SSM Parameter Store, ECR, ECS Fargate, (EKS + EC2 + ELB in test windows only), EventBridge Scheduler.
 

@@ -43,7 +43,7 @@ Last updated: 2026-12-01
   - [x] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26, deployed and checked on AWS 2026-11-30)
 - [x] Feature 4.3: explain pasted failures from the log itself (#30). On 31 real failure logs, the right cause went from 0.46 to 0.95.
 - [ ] Feature 4.3: commit the explain eval (31 logs, `infrapilot-eval explain`). It's kept locally for now.
-- [ ] Feature 4.3: the EKS generator
+- [x] Feature 4.3: the EKS generator (#31): Karpenter through EKS Auto Mode or the Cluster Autoscaler, plus a sample app with an HPA. Passes cfn-lint and checkov (CloudFormation and Kubernetes). Not deployed: EKS is paid and team-only
 
 ## Later: hardening and demo (Phases 5 and 6)
 
