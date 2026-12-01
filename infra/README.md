@@ -8,7 +8,7 @@ removed with another. Nothing is created by hand in the console.
 | Stack | What it creates |
 |---|---|
 | `InfraPilotChat` | The chat app: S3 + CloudFront website, Cognito login, API Gateway HTTP API with a Cognito JWT authorizer, the chat Lambda (`api/infrapilot_api/lambda_handler.py`: the assistant, searching `InfraPilotKnowledge`), and the DynamoDB session table |
-| `InfraPilotKnowledge` | Document search: S3 docs bucket, S3 Vectors index, Bedrock Knowledge Base (Titan Text Embeddings V2, no re-chunking: it uses the chunks from `data_collection`) |
+| `InfraPilotKnowledge` | Document search plus source-scoped ingestion: S3 docs bucket, S3 Vectors index, Bedrock Knowledge Base, source Lambda, retained pipeline-state tables, and a Step Functions Map (Titan Text Embeddings V2, no re-chunking) |
 
 All resources are tagged `project=infrapilot`. The stack is pay-per-use and costs close to $0
 when idle. The API is throttled to 10 requests/s (burst 20), and Lambda logs are kept for 14 days.
@@ -58,6 +58,36 @@ is off, so only users the team creates can sign in.
 For local frontend development against the deployed API, copy the outputs into
 `frontend/.env.local` (see `frontend/.env.example`). `http://localhost:5173` is already allowed
 for Cognito sign-in and CORS.
+
+The knowledge stack also creates an EventBridge Scheduler job. By default it starts the state machine
+on the first day of every month at 7:00 AM Eastern (`cron(0 7 1 * ? *)`). The schedule starts the state machine—not
+the source Lambda directly—so the Map can process up to four sources concurrently and the Bedrock
+finalizer runs after every source has been attempted. A failed source keeps its previously published
+content and does not block the others; the refresh starts with the sources that succeeded, then the
+execution ends as `FAILED` (`SourcesFailed`) so the failure is visible. Each Lambda has a 14-minute timeout and
+writes source state to the `PipelineState` table.
+
+To change the schedule without editing Python, pass CDK context values during deployment:
+
+```bash
+npx aws-cdk@2 deploy InfraPilotKnowledge \
+  -c ingestionSchedule='cron(0 7 ? * MON-FRI *)' \
+  -c ingestionScheduleTimezone='America/New_York'
+```
+
+Useful options are:
+
+| Use case | Scheduler expression |
+|---|---|
+| Monthly full documentation refresh | `cron(0 7 1 * ? *)` |
+| Daily refresh | `cron(0 7 ? * * *)` |
+| Weekdays only | `cron(0 7 ? * MON-FRI *)` |
+| Twice daily | `cron(0 7,19 ? * * *)` |
+| Every six hours | `rate(6 hours)` |
+
+Monthly is appropriate when upstream documentation changes slowly. Use daily or weekly overrides
+for release and version sources that need fresher updates. Avoid overlapping runs if a previous
+execution can take longer than the schedule interval.
 
 ## Load the documents into the Knowledge Base
 

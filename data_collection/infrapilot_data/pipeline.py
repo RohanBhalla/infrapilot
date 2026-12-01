@@ -24,6 +24,9 @@ from .models import Chunk, FetchResult, NormalizedDoc, RawDoc, SourceSpec, Versi
 from .normalize import normalize, quality_issue, strip_boilerplate
 from .text import slugify
 from .storage import AwsPageCache
+from .incremental import build_chunk_manifest, compare_chunk_manifests
+from .s3_sync import enqueue_incremental_changes
+from uuid import uuid4
 
 log = logging.getLogger(__name__)
 P = SETTINGS.paths
@@ -83,23 +86,20 @@ def compare_document_hashes(
         "current_hashes": current,
     }
 
-
 def persist_document_hashes(
     source_id: str,
     current_hashes: dict[str, str],
 ) -> None:
-    """Persist observed hashes without deleting previously known URLs."""
+    """Persist the complete set of observed URLs for a successfully fetched source."""
 
     manifest_path = P.reports / "content_hashes.json"
     manifest = _read_json(manifest_path, {})
 
-    previous = manifest.get(source_id, {})
-    previous.update(current_hashes)
-
-    manifest[source_id] = dict(sorted(previous.items()))
+    # This replaces the previous URL set.
+    # Only call this after a complete, successful fetch.
+    manifest[source_id] = dict(sorted(current_hashes.items()))
 
     _write_json(manifest_path, manifest)
-
 # ---- fetch ---------------------------------------------------------------------
 
 def fetch_source(spec: SourceSpec, ctx: FetchContext) -> FetchResult:
@@ -110,42 +110,139 @@ def fetch_source(spec: SourceSpec, ctx: FetchContext) -> FetchResult:
         log.exception("[%s] fetch failed", spec.id)
         return FetchResult(source_id=spec.id, errors=[f"fatal: {exc}"])
 
-
 def save_fetch(spec: SourceSpec, result: FetchResult) -> None:
     src_dir = P.raw / spec.id
-    if not result.docs and result.errors and src_dir.exists():
-        log.warning("[%s] no docs fetched; keeping previous raw snapshot", spec.id)
+
+    # Load the previous snapshot so incomplete fetches cannot lose pages.
+    existing_docs = {}
+
+    if src_dir.exists():
+        for path in src_dir.glob("*.json"):
+            try:
+                doc = RawDoc.model_validate_json(path.read_text())
+                existing_docs[doc.url] = doc
+            except Exception as exc:
+                log.warning(
+                    "[%s] Could not read previous raw document %s: %s",
+                    spec.id, path, exc
+                )
+
+    incoming_docs = {doc.url: doc for doc in result.docs}
+
+    complete = not result.errors and not result.skipped_urls
+
+    if complete and incoming_docs:
+        # A complete fetch can replace the previous snapshot.
+        docs_to_write = incoming_docs
+        replace_snapshot = True
+
+    elif complete and not incoming_docs and not existing_docs:
+        # No previous snapshot exists and this fetch returned no documents.
+        docs_to_write = {}
+        replace_snapshot = True
+
+    elif complete and not incoming_docs and existing_docs:
+        # Conservative protection against accidental empty crawls.
+        docs_to_write = {}
+        replace_snapshot = False
+        log.warning(
+            "[%s] Empty successful fetch; preserving previous raw snapshot",
+            spec.id,
+        )
+
     else:
-        if src_dir.exists():
-            shutil.rmtree(src_dir)  # replace the snapshot so removed pages disappear too
-        src_dir.mkdir(parents=True)
-        for doc in result.docs:
+        # Partial or failed fetch: retain old pages and update successful ones.
+        docs_to_write = incoming_docs
+        replace_snapshot = False
+
+        merged_count = len(set(existing_docs) | set(incoming_docs))
+
+        log.warning(
+            "[%s] Incomplete fetch (errors=%d, skipped=%d); "
+            "preserving previous pages. Expected merged document count: %d",
+            spec.id,
+            len(result.errors),
+            len(result.skipped_urls),
+            merged_count,
+        )
+
+    if replace_snapshot:
+        # Stage the replacement before touching the previous snapshot.
+        P.raw.mkdir(parents=True, exist_ok=True)
+
+        staging_dir = P.raw / f".{spec.id}.staging-{uuid4().hex}"
+        backup_dir = P.raw / f".{spec.id}.backup-{uuid4().hex}"
+
+        staging_dir.mkdir(parents=True)
+
+        try:
+            for doc in docs_to_write.values():
+                name = hashlib.sha1(doc.url.encode()).hexdigest()[:16]
+                (staging_dir / f"{name}.json").write_text(
+                    doc.model_dump_json()
+                )
+
+            if src_dir.exists():
+                src_dir.rename(backup_dir)
+
+            try:
+                staging_dir.rename(src_dir)
+            except Exception:
+                if backup_dir.exists():
+                    backup_dir.rename(src_dir)
+                raise
+
+            if backup_dir.exists():
+                shutil.rmtree(backup_dir)
+
+        finally:
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir)
+
+    elif docs_to_write:
+        # Update only successfully fetched pages; leave other old pages intact.
+        src_dir.mkdir(parents=True, exist_ok=True)
+
+        for doc in docs_to_write.values():
             name = hashlib.sha1(doc.url.encode()).hexdigest()[:16]
-            (src_dir / f"{name}.json").write_text(doc.model_dump_json())
+            (src_dir / f"{name}.json").write_text(
+                doc.model_dump_json()
+            )
 
     if result.versions:
-        registry = _read_json(P.versions / "versions.json", {})
+        version_registry = _read_json(P.versions / "versions.json", {})
+
         for fact in result.versions:
-            registry[fact.tool] = fact.model_dump(mode="json")
-        _write_json(P.versions / "versions.json", dict(sorted(registry.items())))
+            version_registry[fact.tool] = fact.model_dump(mode="json")
+
+        _write_json(
+            P.versions / "versions.json",
+            dict(sorted(version_registry.items())),
+        )
 
     log_path = P.reports / "fetch_log.json"
     fetch_log = _read_json(log_path, {})
+
     fetch_log[spec.id] = {
         "name": spec.name,
         "strategy": spec.strategy,
         "fetched_at": utcnow().isoformat(),
+        "snapshot_complete": replace_snapshot and bool(incoming_docs),
         "docs": len(result.docs),
-        "cache_hits": sum(1 for d in result.docs if d.extra.get("cache_hit")),
-        "versions": [v.tool for v in result.versions],
+        "cache_hits": sum(
+            1 for doc in result.docs if doc.extra.get("cache_hit")
+        ),
+        "versions": [fact.tool for fact in result.versions],
         "errors": result.errors[:50],
         "error_count": len(result.errors),
         "skipped_count": len(result.skipped_urls),
         "skipped_sample": result.skipped_urls[:20],
     }
-    _write_json(log_path, dict(sorted(fetch_log.items(), key=lambda kv: int(kv[0]))))
 
-
+    _write_json(
+        log_path,
+        dict(sorted(fetch_log.items(), key=lambda kv: int(kv[0]))),
+    )
 
 def run_fetch(
     specs: list[SourceSpec],
@@ -214,11 +311,11 @@ def run_fetch(
 
                 save_fetch(spec, result)
 
-                if result.docs and not result.errors:
-                    persist_document_hashes(
-                        spec.id,
-                        comparison["current_hashes"],
-                    )
+                if result.docs and not result.errors and not result.skipped_urls:
+                        persist_document_hashes(
+                            spec.id,
+                            comparison["current_hashes"],
+                        )
 
                 results[spec.id] = result
 
@@ -326,6 +423,271 @@ def run_process(specs: list[SourceSpec]) -> dict:
 
 
 # ---- export --------------------------------------------------------------------
+
+def run_process_incremental(specs: list[SourceSpec], fetch_results: dict[str, FetchResult] | None = None,allow_deletions: bool = False,record_s3_sync: bool = False,) -> dict:
+    """Process the corpus and export only new or changed KB chunks.
+
+    Removed chunks are deleted only when their source passes fetch and processing safety checks.
+    """
+    fetch_results = fetch_results or {}
+    fetch_log = _read_json(P.reports / "fetch_log.json", {})
+    eligible_sources = set()
+
+    if allow_deletions:
+        for source_id, result in fetch_results.items():
+            log_entry = fetch_log.get(source_id, {})
+
+            if (
+                log_entry.get("snapshot_complete") is True
+                and not result.errors
+                and not result.skipped_urls
+                and result.docs
+            ):
+                eligible_sources.add(source_id)
+
+    log.info(
+        "Sources eligible for deletion reconciliation: %s",
+        sorted(eligible_sources),
+    )
+    explicit = {"page", "versions", "upload"}
+    order = {
+        s.id: (0 if s.strategy in explicit or s.params.get("pages") else 1)
+        * 10_000 + i
+        for i, s in enumerate(specs)
+    }
+
+    stats: dict[str, Counter] = defaultdict(Counter)
+    boilerplate: dict[str, list[str]] = {}
+    candidates: list[NormalizedDoc] = []
+    processing_unsafe_sources: set[str] = set()
+    # Preserve the existing normalization, filtering, and deduplication logic.
+    for spec in specs:
+        if not spec.enabled:
+            continue
+
+        raws = load_raw(spec.id)
+        stats[spec.id]["raw"] = len(raws)
+        docs = []
+
+        for raw in raws:
+            try:
+                docs.append(normalize(raw, spec))
+            except Exception as exc:
+                processing_unsafe_sources.add(spec.id)
+                log.warning(
+                    "[%s] normalize failed for %s: %s",
+                    spec.id, raw.url, exc
+                )
+                stats[spec.id]["drop_normalize_error"] += 1
+
+        docs, removed = strip_boilerplate(docs)
+        if removed:
+            boilerplate[spec.id] = removed
+
+        for doc in docs:
+            reason = quality_issue(doc)
+            if reason:
+                stats[spec.id][f"drop_{reason}"] += 1
+                processing_unsafe_sources.add(spec.id)
+            else:
+                candidates.append(doc)
+
+    kept, dropped = dedupe(candidates, order)
+    by_id = {doc.doc_id: doc for doc in candidates}
+
+    for doc_id, _, reason in dropped:
+        stats[by_id[doc_id].source_id][f"drop_dup_{reason}"] += 1
+
+    names = {s.id: s.name for s in specs}
+    all_chunks: list[Chunk] = []
+
+    # Generate the current corpus of chunks.
+    for doc in kept:
+        stats[doc.source_id]["docs"] += 1
+        stats[doc.source_id]["doc_tokens"] += doc.token_count
+
+        out = P.normalized / doc.source_id
+        out.mkdir(parents=True, exist_ok=True)
+
+        (out / f"{doc.doc_id}.md").write_text(doc.body_markdown)
+        _write_json(
+            out / f"{doc.doc_id}.json",
+            doc.model_dump(mode="json", exclude={"body_markdown"}),
+        )
+
+        chunks = chunk_document(doc, source_name=names.get(doc.source_id))
+        stats[doc.source_id]["chunks"] += len(chunks)
+        stats[doc.source_id]["chunk_tokens"] += sum(
+            chunk.token_count for chunk in chunks
+        )
+        all_chunks.extend(chunks)
+
+    # Load the previous chunk manifest and compare it with the current corpus.
+    manifest_path = P.reports / "chunk_manifest.json"
+    previous = _read_json(manifest_path, {})
+    current = build_chunk_manifest(all_chunks)
+    changes = compare_chunk_manifests(current, previous)
+
+    chunks_by_id = {chunk.chunk_id: chunk for chunk in all_chunks}
+
+    # Write Markdown and metadata for new or content-changed chunks.
+    markdown_updates = changes["new"] + changes["content_changed"]
+
+    for chunk_id in markdown_updates:
+        chunk = chunks_by_id[chunk_id]
+        folder = P.kb_export / slugify(chunk.category, 40)
+        folder.mkdir(parents=True, exist_ok=True)
+
+        (folder / f"{chunk_id}.md").write_text(chunk.text)
+
+        metadata = json.dumps(kb_metadata(chunk), ensure_ascii=False)
+        if len(metadata.encode()) > 2000:
+            log.warning(
+                "metadata for %s is %d bytes",
+                chunk_id, len(metadata.encode())
+            )
+
+        (folder / f"{chunk_id}.md.metadata.json").write_text(metadata)
+
+    # Metadata-only changes do not require rewriting the Markdown document.
+    for chunk_id in changes["metadata_changed"]:
+        chunk = chunks_by_id[chunk_id]
+        folder = P.kb_export / slugify(chunk.category, 40)
+        folder.mkdir(parents=True, exist_ok=True)
+
+        metadata = json.dumps(kb_metadata(chunk), ensure_ascii=False)
+        (folder / f"{chunk_id}.md.metadata.json").write_text(metadata)
+
+    # Keep a complete local chunk listing for inspection.
+    P.chunks.mkdir(parents=True, exist_ok=True)
+    with (P.chunks / "chunks.jsonl").open("w") as f:
+        for chunk in all_chunks:
+            f.write(chunk.model_dump_json() + "\n")
+
+    #add it here
+
+    # Only reconcile deletions for sources that passed fetch and
+    # processing safety checks.
+    safe_eligible_sources = (
+        eligible_sources - processing_unsafe_sources
+    )
+
+    # Also preserve old chunks if an eligible source produced no
+    # current chunks. This is a conservative safeguard.
+    current_chunk_sources = {
+        chunk.source_id for chunk in all_chunks
+    }
+
+    safe_eligible_sources -= {
+        source_id
+        for source_id in safe_eligible_sources
+        if source_id not in current_chunk_sources
+    }
+
+    deleted_chunk_ids = set()
+    deleted_s3_objects = []
+
+    for chunk_id in changes["removed"]:
+        old_entry = previous.get(chunk_id, {})
+        source_id = old_entry.get("source_id")
+
+        # Never delete chunks belonging to an unsafe or unfetched source.
+        if source_id not in safe_eligible_sources:
+            continue
+
+        s3_key = old_entry.get("s3_key", "")
+
+        # Only allow deletion under the expected export prefix.
+        if not isinstance(s3_key, str) or not s3_key.startswith("kb_export/"):
+            log.warning(
+                "Skipping deletion of %s: invalid S3 key %r",
+                chunk_id,
+                s3_key,
+            )
+            continue
+
+        try:
+            relative_path = Path(s3_key).relative_to("kb_export")
+
+            export_root = P.kb_export.resolve()
+            markdown_path = (P.kb_export / relative_path).resolve()
+
+            # Prevent paths from escaping the KB export directory.
+            if export_root not in markdown_path.parents:
+                raise ValueError("Path escapes KB export directory")
+
+            metadata_path = Path(
+                str(markdown_path) + ".metadata.json"
+            )
+
+            # missing_ok makes a partially completed deletion retryable.
+            markdown_path.unlink(missing_ok=True)
+            metadata_path.unlink(missing_ok=True)
+
+            deleted_chunk_ids.add(chunk_id)
+            deleted_s3_objects.append({
+                "chunk_id": chunk_id,
+                "s3_key": s3_key,
+                "metadata_key": f"{s3_key}.metadata.json",
+            })
+            log.info(
+                "Deleted obsolete chunk %s from source %s",
+                chunk_id,
+                source_id,
+            )
+
+        except (OSError, ValueError) as exc:
+            log.warning(
+                "Could not delete obsolete chunk %s: %s",
+                chunk_id,
+                exc,
+            )
+
+    # Retain pending removals that could not safely be deleted.
+    
+    manifest_to_save = dict(previous)
+    manifest_to_save.update(current)
+
+    for chunk_id in deleted_chunk_ids:
+        manifest_to_save.pop(chunk_id, None)
+
+    # Record cloud operations before updating the local manifest.
+    changes["deleted"] = deleted_s3_objects
+
+    if record_s3_sync:
+        enqueue_result = enqueue_incremental_changes(
+            pending_path=P.reports / "pending_s3_sync.json",
+            manifest=manifest_to_save,
+            changes=changes,
+        )
+        log.info("Pending S3 operations: %s", enqueue_result)
+
+    # Save the local manifest only after the queue is safely persisted.
+    _write_json(manifest_path, manifest_to_save)
+
+
+    _write_json(
+        P.reports / "dedup.json",
+        [
+            {"dropped": a, "kept": b, "reason": reason}
+            for a, b, reason in dropped
+        ],
+    )
+    _write_json(P.reports / "boilerplate.json", boilerplate)
+
+    log.info(
+        "Incremental export: new=%d content_changed=%d "
+        "metadata_changed=%d unchanged=%d removed=%d",
+        len(changes["new"]),
+        len(changes["content_changed"]),
+        len(changes["metadata_changed"]),
+        len(changes["unchanged"]),
+        len(changes["removed"]),
+    )
+    result = {sid: dict(counter) for sid, counter in stats.items()}
+    result["_incremental"] = changes
+    
+    return result
 
 def kb_metadata(c: Chunk) -> dict:
     """Bedrock KB sidecar. Kept small: S3 Vectors caps filterable metadata at ~2 KB per vector."""
