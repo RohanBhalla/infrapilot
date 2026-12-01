@@ -38,9 +38,17 @@ Chat API runs its generator (below) and returns the files with the reply.
 
 `generators/` turns a ready task's details into a `Plan` (`plan.py`, plan contract 5): files,
 a summary, one-time setup steps, notes, checks and sources. So far: **GitHub Actions**
-(`cicd_github_actions`), **static site** (`deploy_static_site`), **Lambda** (`deploy_lambda`) and
-**Dockerfile** (`containerize`). Other tasks (EKS, or a language a generator doesn't cover) reply that
-file generation isn't available yet.
+(`cicd_github_actions`), **static site** (`deploy_static_site`), **Lambda** (`deploy_lambda`),
+**Dockerfile** (`containerize`) and **EKS** (`eks_cluster`). A language a generator doesn't cover gets
+a reply that file generation isn't available for it yet.
+
+The **EKS** generator (`generators/eks.py`) writes a CloudFormation template for a cluster in its own
+VPC, with public subnets and no NAT gateway. It also writes a sample app: a Deployment, a ClusterIP
+Service, a NetworkPolicy and a Horizontal Pod Autoscaler. Node autoscaling is either
+**Karpenter through EKS Auto Mode** (the default), capped by a NodePool, or a **managed node group
+with the Cluster Autoscaler**, whose IAM role comes from EKS Pod Identity. Only `AdminCidr` can reach
+the Kubernetes API. It's never deployed in the sandbox (paid, team-only); checkov also scans the
+Kubernetes manifests.
 
 - **Deterministic, no model call.** The workflow is built from tested blocks per language (Node
   npm/yarn/pnpm, Python pip/poetry, Java Maven/Gradle, Go) and deploy target (none, S3 + CloudFront,

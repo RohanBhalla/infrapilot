@@ -52,6 +52,11 @@ def _is_cloudformation(f: PlanFile) -> bool:
         "AWSTemplateFormatVersion" in f.content or ".template." in f.path)
 
 
+def _is_kubernetes(f: PlanFile) -> bool:
+    return (f.path.endswith((".yml", ".yaml")) and not _is_workflow(f) and not _is_cloudformation(f)
+            and "apiVersion:" in f.content and "kind:" in f.content)
+
+
 def _write(tmp: str, files: list[PlanFile]) -> None:
     for f in files:
         p = Path(tmp) / f.path
@@ -105,7 +110,7 @@ def cfn_lint(exe: str, tmp: str, files: list[PlanFile]) -> Validation:
 
 
 CHECKOV_FRAMEWORKS = {"github_actions": _is_workflow, "dockerfile": _is_dockerfile,
-                      "cloudformation": _is_cloudformation}
+                      "cloudformation": _is_cloudformation, "kubernetes": _is_kubernetes}
 
 
 def checkov(exe: str, tmp: str, files: list[PlanFile]) -> Validation:
@@ -194,6 +199,8 @@ WARM_FILES = [
     PlanFile(path="Dockerfile", language="dockerfile", content="FROM scratch\n"),
     PlanFile(path=".github/workflows/warm.yml", language="yaml", content=(
         "on: push\njobs:\n  warm:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo warm\n")),
+    PlanFile(path="k8s/warm.yaml", language="yaml", content=(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: warm\ndata: {}\n")),
 ]
 
 
