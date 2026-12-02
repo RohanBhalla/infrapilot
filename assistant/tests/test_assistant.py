@@ -47,6 +47,18 @@ def test_defaults_come_from_version_registry():
     assert t.params["k8s_version"] == "1.37"
 
 
+def test_lambda_runtime_named_in_the_message_is_kept_when_the_model_drops_it():
+    def runtime(message, params):
+        t = step(message, DialogState(), C("deploy_lambda", params={"trigger": "function_url", **params}), VERSIONS)
+        return t.params["runtime"]
+
+    assert runtime("Deploy my Python function to Lambda with a public URL", {}) == "python"
+    assert runtime("deploy my node 22 function behind a url", {}) == "node 22"
+    assert runtime("lambda with python 3.13 and a url", {}) == "python 3.13"
+    assert runtime("deploy my Python function", {"runtime": "python3.12"}) == "python3.12"  # model wins
+    assert runtime("deploy my function behind a url", {}) == "nodejs24.x"  # nothing named: Node LTS
+
+
 def test_low_confidence_new_task_asks_for_confirmation_then_proceeds():
     st = DialogState()
     t = step("lambda stuff", st, C("deploy_lambda", conf=0.5))
@@ -149,3 +161,15 @@ def test_placeholder_values_are_rejected():
 def test_model_cannot_refuse_cost_on_its_own():
     t = step("I need a k8s cluster for testing", DialogState(), C("eks_cluster", params={"cost_ack": "false"}))
     assert t.type == "clarification" and t.questions[0].slot == "cost_ack"
+
+
+def test_pasted_tool_output_is_a_failure_to_explain_even_as_a_question():
+    paste = ("cfn-lint warns about my Lambda, should I care?\n\n$ cfn-lint template.yaml\n"
+             "W2531 Runtime 'nodejs16.x' was deprecated on '2024-06-12'.\ntemplate.yaml:15:7")
+    t = step(paste, DialogState(), C("qa"))
+    assert t.type == "answer" and t.intent == "explain_failure" and t.error_text == paste
+    yaml_question = "How do I add caching to this?\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest"
+    assert step(yaml_question, DialogState(), C("qa")).intent == "qa"  # YAML alone isn't a failure
+    short = step("ECS says CannotPullContainerError", DialogState(),
+                 C("explain_failure", params={"error_text": "CannotPullContainerError"}))
+    assert short.error_text == "CannotPullContainerError"  # one line: the model's copy is enough

@@ -23,6 +23,12 @@ export type Citation = {
   chunk_id: string;
 };
 
+export type GeneratedFile = {
+  path: string;
+  content: string;
+  language: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -30,6 +36,7 @@ export type ChatMessage = {
   created_at: string;
   citations: Citation[];
   refused?: boolean | null;
+  files?: GeneratedFile[];
 };
 
 export type Question = {
@@ -43,7 +50,23 @@ export type ReplyType =
   | "clarification"
   | "confirmation"
   | "ready"
-  | "out_of_scope";
+  | "out_of_scope"
+  | "teardown";
+
+export type Validation = {
+  tool: string;
+  status: "pass" | "fail" | "skipped";
+  findings: string[];
+};
+
+export type Plan = {
+  intent: string;
+  summary: string;
+  setup: string[];
+  notes: string[];
+  validations: Validation[];
+  estimated_cost_note?: string | null;
+};
 
 export type MessageReply = {
   session_id: string;
@@ -54,6 +77,7 @@ export type MessageReply = {
   params: Record<string, unknown>;
   questions: Question[];
   standalone_question: string;
+  plan?: Plan | null;
   model: string | null;
   latency_ms: number;
   cost_usd: number;
@@ -122,6 +146,103 @@ export async function sendMessage(
     },
   );
 }
+
+// Deploy requests ---------------------------------------------------------------------------
+
+export type RequestStatus =
+  | "pending"
+  | "rejected"
+  | "deploying"
+  | "deployed"
+  | "failed"
+  | "tearing_down"
+  | "torn_down";
+
+export type DeployRequest = {
+  id: string;
+  session_id: string;
+  message_id: string;
+  intent: string;
+  summary: string;
+  stack_name: string;
+  status: RequestStatus;
+  created_at: string;
+  updated_at: string;
+  deploy_started_at?: string | null;
+  teardown_at?: string | null;
+  outputs: Record<string, string>;
+  error?: string | null;
+  feedback?: string | null;
+  /** The user's own site (a checked zip), if they uploaded one; otherwise a sample page is used. */
+  site_files?: number | null;
+  site_bytes?: number | null;
+};
+
+/** Where to send a site zip: a form POST straight to S3 on AWS, a PUT to the local API in dev. */
+export type UploadLink = { method: "POST" | "PUT"; url: string; fields: Record<string, string>; max_bytes: number };
+
+export type StackEvent = {
+  id: string;
+  at: string;
+  resource: string;
+  status: string;
+  reason?: string | null;
+};
+
+export type Logs = { events: StackEvent[]; next: string | null };
+
+/** Statuses that still have (or are about to have) a sandbox: the user can have one at a time. */
+export const ACTIVE_STATUSES: RequestStatus[] = ["deploying", "deployed", "failed", "tearing_down"];
+
+/** Statuses that change on their own, so the UI keeps checking. */
+export const MOVING_STATUSES: RequestStatus[] = ["deploying", "tearing_down"];
+
+function post<T>(path: string, body?: unknown): Promise<T> {
+  return request<T>(path, {
+    method: "POST",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+const req = (id: string) => `/requests/${encodeURIComponent(id)}`;
+
+export const deploys = {
+  create: (sessionId: string, messageId: string) =>
+    post<DeployRequest>("/requests", { session_id: sessionId, message_id: messageId }),
+  list: () => request<DeployRequest[]>("/requests"),
+  get: (id: string) => request<DeployRequest>(req(id)),
+  approve: (id: string) => post<DeployRequest>(`${req(id)}/approve`),
+  reject: (id: string, feedback?: string) =>
+    post<DeployRequest>(`${req(id)}/reject`, feedback ? { feedback } : {}),
+  teardown: (id: string) => post<DeployRequest>(`${req(id)}/teardown`),
+  /** Upload a built static site (zip) for a pending request, then have the API check it. */
+  uploadSite: async (id: string, file: File): Promise<DeployRequest> => {
+    const link = await post<UploadLink>(`${req(id)}/upload`);
+    if (file.size > link.max_bytes) {
+      throw new Error(`The zip is larger than ${Math.round(link.max_bytes / 2 ** 20)} MB.`);
+    }
+    let response: Response;
+    try {
+      if (link.method === "PUT") {
+        // Local API: no sign-in there.
+        response = await fetch(`${apiBase()}${link.url}`, { method: "PUT", body: file });
+      } else {
+        // Straight to S3 with the presigned fields. No Authorization header: the fields are the permission.
+        const form = new FormData();
+        Object.entries(link.fields).forEach(([k, v]) => form.append(k, v));
+        form.append("file", file); // must be last
+        response = await fetch(link.url, { method: "POST", body: form });
+      }
+    } catch {
+      throw new Error("The upload didn't reach the server. Try again.");
+    }
+    if (!response.ok) throw new Error(`The upload failed (${response.status}). Try again.`);
+    return post<DeployRequest>(`${req(id)}/upload/check`);
+  },
+  logs: (id: string, next?: string | null) =>
+    request<Logs>(`${req(id)}/logs${next ? `?next=${encodeURIComponent(next)}` : ""}`),
+};
 
 export function apiUrl(): string {
   return apiBase() || "not configured";

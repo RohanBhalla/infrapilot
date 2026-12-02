@@ -1,4 +1,5 @@
-"""The chat app on AWS (plan C8, C15): website, login, chat API and session table.
+"""The chat app on AWS (plan C8, C11, C15): website, login, chat API, session table, the
+validator for generated files and the bucket they're saved to.
 
 One stack, so `cdk deploy` creates all of it and `cdk destroy` removes all of it. The Lambda runs
 api/infrapilot_api/lambda_handler.py: the assistant, with answers searched from the Knowledge Base
@@ -21,7 +22,10 @@ from aws_cdk import (
     aws_cloudfront as cloudfront,
     aws_cloudfront_origins as origins,
     aws_cognito as cognito,
+    aws_ecr_assets as ecr_assets,
     aws_dynamodb as dynamodb,
+    aws_events as events,
+    aws_events_targets as targets,
     aws_iam as iam,
     aws_lambda as lambda_,
     aws_logs as logs,
@@ -31,6 +35,9 @@ from aws_cdk import (
 from constructs import Construct
 
 from .chat_bundle import chat_code
+from .deploy_workflow import DeployWorkflow
+from .helpers import describe_cdk_helpers
+from .sandbox_stack import boundary_arn
 
 REPO = Path(__file__).resolve().parents[2]
 LOCAL_DEV = "http://localhost:5173"  # Vite dev server; Cognito allows plain http only for localhost
@@ -95,14 +102,76 @@ class ChatStack(Stack):
             removal_policy=RemovalPolicy.DESTROY,
         )
 
+        # Generated plans (files, checks, setup), kept for the request workflow (C12). Deleted after
+        # 30 days, like the sessions.
+        artifacts = s3.Bucket(
+            self, "Artifacts",
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            enforce_ssl=True,
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            # Users' site zips (decision 006) are only needed until the deploy, so they go after a day.
+            lifecycle_rules=[s3.LifecycleRule(expiration=Duration.days(30)),
+                             s3.LifecycleRule(prefix="uploads/", expiration=Duration.days(1))],
+            # The browser sends a site zip straight here with a presigned POST from the chat Lambda.
+            cors=[s3.CorsRule(allowed_methods=[s3.HttpMethods.POST], allowed_origins=[site_url, LOCAL_DEV],
+                              allowed_headers=["*"], max_age=3600)],
+            removal_policy=RemovalPolicy.DESTROY,
+            auto_delete_objects=True,
+        )
+
+        # Deploy requests and their sandboxes, the audit history (C14; api/infrapilot_api/deploy_requests.py):
+        # key `id`, plus a by_user index for each user's history. No TTL: history is kept.
+        requests = dynamodb.Table(
+            self, "Requests",
+            partition_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        requests.add_global_secondary_index(
+            index_name="by_user",
+            partition_key=dynamodb.Attribute(name="user_id", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="created_at", type=dynamodb.AttributeType.STRING),
+        )
+
+        # The linters (actionlint, hadolint, cfn-lint, checkov) as a container image: too big for
+        # the chat Lambda's zip. CDK builds assistant/validator/Dockerfile with Docker and pushes it
+        # to the CDK bootstrap ECR repository. It only reads the files it's sent, so no permissions.
+        # 2 GB gives checkov enough CPU to check a workflow in ~2 s; it costs only while it runs.
+        validator = lambda_.DockerImageFunction(
+            self, "ValidatorFunction",
+            description="InfraPilot validator: runs actionlint, hadolint, cfn-lint and checkov on generated "
+                        "files sent by the chat Lambda and returns the findings. No AWS permissions.",
+            code=lambda_.DockerImageCode.from_image_asset(
+                str(REPO / "assistant"), file="validator/Dockerfile",
+                platform=ecr_assets.Platform.LINUX_ARM64),
+            architecture=lambda_.Architecture.ARM_64,
+            memory_size=2048,
+            timeout=Duration.seconds(20),
+            log_group=logs.LogGroup(self, "ValidatorLogs", retention=logs.RetentionDays.TWO_WEEKS,
+                                    removal_policy=RemovalPolicy.DESTROY),
+        )
+        # Keep it warm: a cold start (~5 s, plus checkov loading) can pass the chat's 12 s wait, and the
+        # checks then show as "skipped". A ping every 5 minutes runs the linters on a tiny template:
+        # ~8,640 short runs a month, inside the free tier. One copy always on (provisioned concurrency)
+        # would be steadier but costs ~$17/month and needs a higher Lambda limit than this account has.
+        events.Rule(self, "KeepValidatorWarm", description="InfraPilot: keep the validator Lambda warm",
+                    schedule=events.Schedule.rate(Duration.minutes(5)),
+                    targets=[targets.LambdaFunction(validator, event=events.RuleTargetInput.from_object(
+                        {"warm": True}), retry_attempts=0)])
+
         # One function for all routes: fewer cold starts than one per route. ARM is ~20% cheaper,
         # and 512 MB is plenty since it mostly waits on OpenAI. 29 s fits API Gateway's 30 s limit.
+        code = chat_code()  # the chat Lambda and the sandbox ops Lambda share one bundle
+        workflow = DeployWorkflow(self, "Sandbox", code=code, requests=requests, artifacts=artifacts)
+
         chat_fn = lambda_.Function(
             self, "ChatFunction",
+            description="InfraPilot chat API: sessions, intent classification, cited answers from the "
+                        "Knowledge Base, and generated files (checked by the validator, saved to S3).",
             runtime=lambda_.Runtime.PYTHON_3_12,
             architecture=lambda_.Architecture.ARM_64,
             handler="infrapilot_api.lambda_handler.lambda_handler",
-            code=chat_code(),
+            code=code,
             memory_size=512,
             timeout=Duration.seconds(29),
             environment={
@@ -116,6 +185,12 @@ class ChatStack(Stack):
                 # OpenAI sometimes stalls ~20 s then errors: cut it off at 12 s and retry once.
                 "INFRAPILOT_LLM_TIMEOUT": "12",
                 "INFRAPILOT_LLM_RETRIES": "1",
+                "ARTIFACTS_BUCKET": artifacts.bucket_name,
+                "INFRAPILOT_VALIDATOR_FUNCTION": validator.function_name,
+                "REQUESTS_TABLE": requests.table_name,
+                "SANDBOX_BOUNDARY_ARN": boundary_arn(self),
+                "DEPLOY_STATE_MACHINE": workflow.deploy.state_machine_arn,
+                "TEARDOWN_STATE_MACHINE": workflow.teardown.state_machine_arn,
                 "POWERTOOLS_SERVICE_NAME": "infrapilot-chat",
             },
             log_group=logs.LogGroup(self, "ChatLogs", retention=logs.RetentionDays.TWO_WEEKS,
@@ -123,6 +198,21 @@ class ChatStack(Stack):
         )
         sessions.grant(chat_fn, "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem",
                        "dynamodb:BatchWriteItem")
+        artifacts.grant_put(chat_fn, "plans/*")
+        artifacts.grant_read(chat_fn, "plans/*")
+        artifacts.grant_put(chat_fn, "requests/*")  # the bundle each deploy was made from
+        # Signs the browser's upload link for a user's site zip, then checks the zip (decision 006).
+        artifacts.grant_put(chat_fn, "uploads/*")
+        artifacts.grant_read(chat_fn, "uploads/*")
+        workflow.deploy.grant_start_execution(chat_fn)
+        workflow.teardown.grant_start_execution(chat_fn)
+        chat_fn.add_to_role_policy(iam.PolicyStatement(  # the live log
+            actions=["cloudformation:DescribeStackEvents"],
+            resources=[f"arn:{self.partition}:cloudformation:{self.region}:{self.account}:stack/ip-sbx-*/*"]))
+        # Transactions (approving takes the user's lock) are checked as their PutItem/UpdateItem.
+        requests.grant(chat_fn, "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
+                       "dynamodb:DeleteItem", "dynamodb:Query")
+        validator.grant_invoke(chat_fn)
         chat_fn.add_to_role_policy(iam.PolicyStatement(
             actions=["ssm:GetParameter"],
             resources=[self.format_arn(service="ssm", resource="parameter",
@@ -151,7 +241,16 @@ class ChatStack(Stack):
         api.add_routes(path="/health", methods=[apigw.HttpMethod.GET], integration=integration)
         for path, method in [("/sessions", apigw.HttpMethod.POST),
                              ("/sessions/{session_id}", apigw.HttpMethod.GET),
-                             ("/sessions/{session_id}/messages", apigw.HttpMethod.POST)]:
+                             ("/sessions/{session_id}/messages", apigw.HttpMethod.POST),
+                             ("/requests", apigw.HttpMethod.POST),
+                             ("/requests", apigw.HttpMethod.GET),
+                             ("/requests/{request_id}", apigw.HttpMethod.GET),
+                             ("/requests/{request_id}/approve", apigw.HttpMethod.POST),
+                             ("/requests/{request_id}/reject", apigw.HttpMethod.POST),
+                             ("/requests/{request_id}/upload", apigw.HttpMethod.POST),
+                             ("/requests/{request_id}/upload/check", apigw.HttpMethod.POST),
+                             ("/requests/{request_id}/teardown", apigw.HttpMethod.POST),
+                             ("/requests/{request_id}/logs", apigw.HttpMethod.GET)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
 
         # The frontend reads these at startup, so nobody copies IDs into a .env file to deploy.
@@ -161,6 +260,9 @@ class ChatStack(Stack):
             "clientId": client.user_pool_client_id,
             "domain": domain.base_url(),
             "apiUrl": api.api_endpoint,
+            # Set here so a local env file baked into the build can't send sign-in back to localhost.
+            "redirectUrl": f"{site_url}/",
+            "signOutUrl": f"{site_url}/",
         }
         if dist.is_dir():
             s3deploy.BucketDeployment(
@@ -175,9 +277,14 @@ class ChatStack(Stack):
                 f"{dist} not found, so the website files won't be uploaded. "
                 "Run `npm run build` in frontend/ first.")
 
+        describe_cdk_helpers(self, "the website and artifacts buckets")
+
         CfnOutput(self, "SiteUrl", value=site_url)
         CfnOutput(self, "ApiUrl", value=api.api_endpoint)
         CfnOutput(self, "UserPoolId", value=users.user_pool_id)
         CfnOutput(self, "UserPoolClientId", value=client.user_pool_client_id)
         CfnOutput(self, "CognitoDomain", value=domain.base_url())
         CfnOutput(self, "SessionsTable", value=sessions.table_name)
+        CfnOutput(self, "RequestsTable", value=requests.table_name)
+        CfnOutput(self, "ArtifactsBucketName", value=artifacts.bucket_name)
+        CfnOutput(self, "ValidatorFunctionName", value=validator.function_name)

@@ -14,6 +14,11 @@ class DialogState(BaseModel):
     confirmed: bool = False
     defaults_shown: bool = False
     status: Literal["idle", "collecting", "ready", "cancelled"] = "idle"
+    # The last GitHub repo the user linked: {"repo", "facts", "notes", "error"} (repo.py). Kept
+    # when the task changes, so "now containerize it" still knows the repo.
+    repo: dict[str, Any] | None = None
+    # The sandbox (deploy request id) we asked "delete it?" about; the next "yes" deletes it.
+    teardown_id: str | None = None
 
 
 class Question(BaseModel):
@@ -24,7 +29,7 @@ class Question(BaseModel):
 
 class Turn(BaseModel):
     """What the assistant decided for one message."""
-    type: Literal["answer", "clarification", "confirmation", "ready", "out_of_scope"]
+    type: Literal["answer", "clarification", "confirmation", "ready", "out_of_scope", "teardown"]
     intent: str
     confidence: float
     standalone_question: str
@@ -32,5 +37,8 @@ class Turn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict) # task details, incl. defaults when ready
     questions: list[Question] = Field(default_factory=list)
     error_text: str | None = None
+    # For type "teardown": find the user's sandbox and ask, or the user's answer to that question.
+    # The Chat API does the rest, since only it knows the user's sandboxes.
+    teardown: Literal["ask", "confirmed", "cancelled"] | None = None
     state: DialogState
     cost_usd: float = 0.0

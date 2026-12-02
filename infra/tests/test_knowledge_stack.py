@@ -40,6 +40,11 @@ def test_no_opensearch(t):
     t.resource_count_is("AWS::OpenSearchServerless::Collection", 0)
 
 
+def test_the_cdk_helper_lambda_has_a_description(t):
+    t.has_resource_properties("AWS::Lambda::Function", {
+        "Description": Match.string_like_regexp("^InfraPilot .*docs bucket")})
+
+
 def test_source_ingestion_lambda_has_safe_timeout_and_map(t):
     t.has_resource_properties("AWS::Lambda::Function", {
         "Timeout": 840,

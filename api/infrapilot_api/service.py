@@ -12,10 +12,20 @@ import os
 import time
 from typing import Callable
 
+from infrapilot_assistant.generators import generate
+from infrapilot_assistant.plan import Plan
+from infrapilot_rag.models import Citation
+
+from .deploy_requests import ACTIVE
 from .schemas import Message, MessageIn, MessageOut, Session
 from .sessions import SessionStore, new_message_id
 
 log = logging.getLogger(__name__)
+
+
+# What a sandbox is, in the chat's "Delete your ...?" question.
+SANDBOX_NAMES = {"deploy_static_site": "static site", "deploy_lambda": "Lambda function",
+                 "containerize": "container image repository"}
 
 
 class ChatError(Exception):
@@ -47,8 +57,9 @@ class ChatService:
     a session (and a Lambda cold start) doesn't need the OpenAI key or the search backend."""
 
     def __init__(self, store: SessionStore, make_answers: Callable[[], object],
-                 make_assistant: Callable[[object], object]):
-        self.store = store
+                 make_assistant: Callable[[object], object], plans=None, deploys=None):
+        self.store, self.plans = store, plans  # plans: S3PlanStore on AWS, None locally
+        self.deploys = deploys  # DeployService: "delete my site" from the chat (step 8)
         self._make_answers, self._make_assistant = make_answers, make_assistant
         self._answers = self._assistant = None
 
@@ -79,12 +90,9 @@ class ChatService:
         turn = assistant.handle(body.content, session.dialog, session.messages)
         model, spent, citations, refused, text = None, turn.cost_usd, [], None, turn.message
         if turn.type == "answer":
-            question = turn.standalone_question
-            if turn.error_text and turn.error_text not in question:
-                question = f"{question}\n\nError output:\n{turn.error_text[:1500]}"
             filters = body.filters.model_dump(exclude_none=True) if body.filters else None
-            try:
-                ans = answers.ask(question, filters=filters)
+            try:  # a pasted failure goes along as evidence (rag EXPLAIN_PROMPT)
+                ans = answers.ask(turn.standalone_question, filters=filters, log=turn.error_text)
             except ValueError as exc:  # bad filter field
                 raise BadRequest(str(exc)) from exc
             except Exception as exc:
@@ -93,18 +101,95 @@ class ChatService:
             model, spent = ans.model, spent + ans.cost_usd
             citations, refused, text = ans.citations, ans.refused, ans.text
 
+        if turn.type == "teardown":
+            text = self._teardown(user, turn)
+            if turn.state.teardown_id:
+                turn.type = "confirmation"  # "delete it?"; the next "yes" deletes it
+
+        plan = None
+        if turn.type == "ready":
+            plan, text = self._plan(turn, text)
+            if plan:
+                citations = [Citation(n=i, title=s.title, url=s.url, chunk_id="")
+                             for i, s in enumerate(plan.citations, 1)]
+
         user_msg = Message(id=new_message_id(), role="user", content=body.content)
-        reply = Message(id=new_message_id(), role="assistant", content=text, citations=citations, refused=refused)
+        reply = Message(id=new_message_id(), role="assistant", content=text, citations=citations, refused=refused,
+                        files=plan.files if plan else [])
         self.store.append(user, session_id, user_msg, reply)
+        if plan and self.plans:
+            try:
+                self.plans.save(user, session_id, reply.id, plan)
+            except Exception:  # the reply already has the files; Phase 4 can't use this plan
+                log.exception("saving the plan failed")
         self.store.save_dialog(user, session_id, turn.state)
         out = MessageOut(session_id=session_id, type=turn.type, message=reply, intent=turn.intent,
                          confidence=turn.confidence, params=turn.params, questions=turn.questions,
-                         standalone_question=turn.standalone_question, model=model,
+                         standalone_question=turn.standalone_question, plan=plan, model=model,
                          latency_ms=int((time.monotonic() - started) * 1000), cost_usd=round(spent, 6))
         log.info("message answered", extra={"type": out.type, "intent": out.intent, "model": model,
+                                            "files": len(reply.files),
                                             "latency_ms": out.latency_ms, "cost_usd": out.cost_usd,
                                             "refused": refused})
         return out
+
+    def _teardown(self, user: str, turn) -> str:
+        """"Delete my site": find the user's sandbox and ask, then delete it on "yes" through the
+        same DeployService.teardown the card's button uses (it checks owner and status again)."""
+        state, action = turn.state, turn.teardown
+        if action == "cancelled":
+            state.teardown_id = None
+            return "OK, I'll leave your sandbox running."
+        if self.deploys is None:
+            return "Deleting sandboxes isn't available here."
+        if action == "confirmed":
+            request_id, state.teardown_id = state.teardown_id, None
+            try:
+                self.deploys.teardown(user, request_id)
+            except (ChatError, LookupError) as exc:  # already gone, or the janitor got there first
+                log.info("chat teardown refused: %s", exc)
+                return "That sandbox is already deleted or being deleted, so there's nothing to do."
+            except Exception:
+                log.exception("chat teardown failed")
+                return "I couldn't start deleting it. Try **Tear down** on its card on the Deploys page."
+            return ("Deleting your sandbox now. It takes about 3 minutes, and its card on the Deploys page "
+                    "shows the progress.")
+
+        active = next((r for r in self.deploys.history(user) if r.status in ACTIVE), None)
+        if active is None:
+            return "You don't have a sandbox running, so there's nothing to delete."
+        if active.status == "deploying":
+            return ("Your sandbox is still being created. Once it's live, ask me again or use **Tear down** "
+                    "on its card.")
+        if active.status == "tearing_down":
+            return "Your sandbox is already being deleted."
+        state.teardown_id = active.id
+        links = [v for v in active.outputs.values() if v.startswith("http")]
+        what = SANDBOX_NAMES.get(active.intent, "sandbox") + (f" at {links[0]}" if links else "")
+        if active.status == "failed":
+            what += ", whose deploy failed"
+        return (f"Delete your {what}? Everything in it is deleted, and this can't be undone. "
+                "Reply **yes** to delete it, or **no** to keep it.")
+
+    def _plan(self, turn, text: str) -> tuple[Plan | None, str]:
+        """Generate the files for a ready task and describe them under the task summary."""
+        try:
+            plan = generate(turn.intent, turn.params, getattr(self._assistant, "versions", None))
+        except Exception:
+            log.exception("generator failed")
+            return None, text + "\n\nSorry, something went wrong while writing the files. Please try again."
+        if plan is None:
+            return None, text + "\n\nWriting the files for this task isn't available yet."
+        parts = [text, plan.summary]
+        if plan.setup:
+            parts.append("Before the first run:\n" + "\n".join(f"- {s}" for s in plan.setup))
+        if plan.notes:
+            parts.append("Notes:\n" + "\n".join(f"- {n}" for n in plan.notes))
+        checks = ", ".join(f"{v.tool} {'passed' if v.status == 'pass' else v.status}" for v in plan.validations)
+        parts.append(f"Checks: {checks}.")
+        if not plan.valid:
+            parts.append("Some checks failed, so review the file before using it.")
+        return plan, "\n\n".join(parts)
 
 
 def build_answers():
@@ -126,6 +211,8 @@ def build_answers():
 def build_assistant(llm):
     from infrapilot_assistant.classifier import Classifier
     from infrapilot_assistant.dialog import Assistant
+    from infrapilot_assistant.repo import GitHubReader
     from infrapilot_rag.versions import VersionRegistry
 
-    return Assistant(Classifier(llm), VersionRegistry().facts)
+    # Public repos only; GITHUB_TOKEN (optional) raises GitHub's limit of 60 listings an hour.
+    return Assistant(Classifier(llm), VersionRegistry().facts, GitHubReader(os.environ.get("GITHUB_TOKEN")))

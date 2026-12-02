@@ -1,0 +1,56 @@
+# InfraPilot to-do list
+
+What's left to build, in the order we plan to do it. Update this file in the same PR as the
+work: tick the box and add the PR number. Details for each item are in the
+[development plan](DEVELOPMENT_PLAN.md) and the [decisions](decisions/).
+
+Last updated: 2026-12-01
+
+## Now: users' own sites ([decision 006](decisions/006-user-code.md))
+
+- [x] Decision 006: accept a public repo link (read for context) and a static site zip, never run users' code (#20)
+- [x] Read a linked public GitHub repo to fill in the chat's questions (`assistant/infrapilot_assistant/repo.py`) (#20)
+- [x] Deploy the repo reading to AWS and try it with a real repo (2026-11-24: a React repo filled in `build`, a Python repo the language and version)
+- [x] Static site zip upload (#21, deployed 2026-11-27)
+  - [x] `POST /requests/{id}/upload`: a short-lived S3 upload link (`uploads/<request>/site.zip`, deleted after 1 day)
+  - [x] Checks before deploy: ≤ 20 MB zipped, ≤ 50 MB unzipped, ≤ 1,000 files, web file types only, an `index.html`, no `..` or absolute paths, no links
+  - [x] The sandbox ops Lambda copies the checked files into the site bucket instead of the sample page
+  - [x] Upload button on the deploy card (before Approve), with the reason shown when a zip is refused
+  - [x] Tests
+  - [x] AWS run through the API: bad zip refused (names `upload.php`), good zip deployed, HTML/CSS/JS served with the right types, torn down cleanly
+  - [x] Browser run on the live site (2026-11-27): bad zip refused on the card, good zip deployed and showed the page with its CSS and JS, torn down from the card
+
+## Waiting on AWS deploy
+
+- [x] Deploy PR #19 (keep the file checker warm): a new plan's checks show "passed" (2026-11-24). Right after a deploy the checker needs ~45 s to warm up
+
+## Not yet tried on AWS
+
+- [x] Sign-in on the live site broke (localhost redirect baked into the build); fixed and deployed in #23
+
+- [x] Lambda sandbox with a function URL through the API (2026-11-27): deployed, URL returned the placeholder, torn down
+- [x] Lambda sandbox with the other triggers through the API (2026-12-01): API Gateway URL answered, an S3 upload ran the function, the every-minute schedule ran it each minute; each deleted from the chat
+- [x] Dockerfile + ECR-only plan in the sandbox (2026-11-27): repository created and deleted
+- [x] Keep every checker part warm: the ping only loaded the CloudFormation checks, so a plan with a Dockerfile took ~15 s and its checks showed "skipped" (fixed in #22, deployed: the same container plan now shows all five checks passed)
+- [x] Container plans always included a GitHub Actions workflow, even when the user said no: added a `ci_deploy` choice like the other generators (#27). Without it, the setup steps say how to push the image by hand; both plans pass every check on the AWS validator
+
+## Later: deploy plan (Features 4.2 and 4.3)
+
+- [ ] Step 7.3: GitHub Actions target, commit or PR to a team sample repo (GitHub token in SSM)
+- [ ] Step 7.4: Container on ECS, with CodeBuild building the sample image. **Paid while running (~$0.015/hour): ask first.** Team-only
+- [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
+- [x] Step 8: tear down from the chat ("delete my site") (#25, deployed 2026-11-30). AWS run: "nothing running", "still being created", "no" kept it, "yes" deleted it (stack gone, no lock left)
+  - [x] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26, deployed and checked on AWS 2026-11-30)
+- [x] Feature 4.3: explain pasted failures from the log itself (#30). On 31 real failure logs, the right cause went from 0.46 to 0.95.
+- [ ] Feature 4.3: commit the explain eval (31 logs, `infrapilot-eval explain`). It's kept locally for now.
+- [x] Feature 4.3: the EKS generator (#31): Karpenter through EKS Auto Mode or the Cluster Autoscaler, plus a sample app with an HPA. Passes cfn-lint and checkov (CloudFormation and Kubernetes). Not deployed: EKS is paid and team-only
+
+## Later: hardening and demo (Phases 5 and 6)
+
+- [ ] Phase 5: end-to-end evaluation and hardening
+- [ ] Phase 6: stretch goals and the demo
+
+## Not doing (decision 006)
+
+- Uploading Lambda code, or building from a repo with CodeBuild: users' code would run in the team account. Team-only if ever added.
+- Reading private repos (needs a GitHub sign-in).

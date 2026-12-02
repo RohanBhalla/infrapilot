@@ -7,11 +7,22 @@ removed with another. Nothing is created by hand in the console.
 
 | Stack | What it creates |
 |---|---|
-| `InfraPilotChat` | The chat app: S3 + CloudFront website, Cognito login, API Gateway HTTP API with a Cognito JWT authorizer, the chat Lambda (`api/infrapilot_api/lambda_handler.py`: the assistant, searching `InfraPilotKnowledge`), and the DynamoDB session table |
+| `InfraPilotChat` | The chat app: S3 + CloudFront website, Cognito login, API Gateway HTTP API with a Cognito JWT authorizer, the chat Lambda (`api/infrapilot_api/lambda_handler.py`: the assistant, searching `InfraPilotKnowledge`), the DynamoDB session table, the validator Lambda (container image with actionlint, hadolint, cfn-lint and checkov, for generated files) the artifacts bucket (generated plans, deleted after 30 days; users' site zips, uploaded by the browser with a presigned POST and deleted after a day), the `requests` table (deploy requests and history) and the sandbox deploy and teardown workflows (Step Functions plus a small ops Lambda, `deploy_workflow.py`) and the janitor (a Lambda run every hour by an EventBridge rule that tears down sandboxes past their 4 hours) |
 | `InfraPilotKnowledge` | Document search plus source-scoped ingestion: S3 docs bucket, S3 Vectors index, Bedrock Knowledge Base, source Lambda, retained pipeline-state tables, and a Step Functions Map (Titan Text Embeddings V2, no re-chunking) |
+| `InfraPilotSandbox` | Limits for sandbox deploys ([decision 004](../docs/decisions/004-sandbox-deploys.md)): the CloudFormation service role that every `ip-sbx-*` stack runs as (allowed resource types only, `ip-sbx-*` names, never resources tagged `lifecycle=persistent`) and the permissions boundary every role in a sandbox must carry. Free; nothing runs on its own. The role and boundary have fixed names (`InfraPilotSandboxCloudFormation`, `InfraPilotSandboxBoundary`) so `InfraPilotChat` can refer to them |
 
 All resources are tagged `project=infrapilot`. The stack is pay-per-use and costs close to $0
 when idle. The API is throttled to 10 requests/s (burst 20), and Lambda logs are kept for 14 days.
+
+The validator Lambda is pinged every 5 minutes by an EventBridge rule (with a tiny template, so
+cfn-lint and checkov stay loaded). A cold validator can take longer than the chat waits, and the
+checks then show as "skipped". The pings are about 8,640 short runs a month, inside the free tier.
+Keeping one copy always on (provisioned concurrency) would cost ~$17/month at 2 GB and needs a
+higher Lambda concurrency limit than the team account's 10, so it isn't used.
+
+The validator image (~1.4 GB) is stored in the CDK bootstrap ECR repository, about $0.10/GB-month.
+Each deploy that changes `assistant/` pushes a new image and the old ones stay; run
+`npx aws-cdk@2 gc --unstable=gc --type=ecr` now and then to delete unused ones.
 
 ## Setup (once)
 
@@ -48,6 +59,8 @@ npx aws-cdk@2 diff                            # review the changes first
 npx aws-cdk@2 deploy
 ```
 
+Docker must be running: CDK builds the validator image (`assistant/validator/Dockerfile`) for ARM.
+
 The deploy uploads the website, writes `config.json` next to it with the real Cognito and API
 values (the frontend reads it at startup), and clears the CloudFront cache. The outputs print
 the website URL, API URL, and Cognito IDs.
@@ -56,7 +69,8 @@ Then add a test user in the Cognito console (**User pools → Users → Create u
 is off, so only users the team creates can sign in.
 
 For local frontend development against the deployed API, copy the outputs into
-`frontend/.env.local` (see `frontend/.env.example`). `http://localhost:5173` is already allowed
+`frontend/.env.development.local` (see `frontend/.env.example`; not `.env.local`, which Vite also
+reads when building for deploy). `http://localhost:5173` is already allowed
 for Cognito sign-in and CORS.
 
 The knowledge stack also creates an EventBridge Scheduler job. By default it starts the state machine

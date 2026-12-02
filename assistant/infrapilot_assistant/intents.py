@@ -6,6 +6,7 @@ defaults, the question to ask) is plain data, so the dialog is predictable and t
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -32,7 +33,7 @@ class Slot:
 class Intent:
     name: str
     description: str
-    kind: Literal["answer", "task", "other"]
+    kind: Literal["answer", "task", "teardown", "other"]
     slots: tuple[Slot, ...] = field(default_factory=tuple)
 
     def slot(self, name: str) -> Slot | None:
@@ -49,9 +50,35 @@ def _lambda_node_runtime(params, versions) -> str | None:
     return f"nodejs{lts}.x" if lts else None
 
 
+def _lambda_schedule(params, versions) -> str | None:
+    return "rate(1 hour)" if params.get("trigger") == "schedule" else None
+
+
 def _eks_version(params, versions) -> str | None:
     fact = versions.get("amazon-eks") if versions else None
     return ".".join(fact["latest"].split("-")[0].split(".")[:2]) if fact and fact.get("latest") else None
+
+
+def _newest_lambda(versions, prefix: str) -> str | None:
+    """Newest supported Lambda runtime of a language, e.g. python3.14 -> "3.14", java25 -> "25"."""
+    found = []
+    for tool, fact in (versions or {}).items():
+        m = re.fullmatch(rf"lambda-runtime-{prefix}(\d+(?:\.\d+)?)", tool)
+        if m and fact.get("extra", {}).get("status") == "supported":
+            found.append(m.group(1))
+    return max(found, key=lambda v: tuple(int(x) for x in v.split(".")), default=None)
+
+
+def _runtime_version(params, versions) -> str | None:
+    """Node: current LTS. Python, Java: newest version Lambda supports. Go: none (read from go.mod)."""
+    language = params.get("language")
+    if language == "python":
+        return _newest_lambda(versions, "python")
+    if language == "java":
+        return _newest_lambda(versions, "java")
+    if language in (None, "node"):
+        return _node_lts(params, versions)
+    return None
 
 
 def _start_command(params, versions) -> str:
@@ -83,7 +110,8 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
              "What language is the project in?", required=True, options=LANGUAGES),
         Slot("package_manager", "enum", "Package manager", "Which package manager?",
              options=("npm", "yarn", "pnpm", "pip", "poetry", "maven", "gradle", "go"), default=_package_manager),
-        Slot("runtime_version", "str", "Language version, e.g. Node 24", "Which version?", default=_node_lts),
+        Slot("runtime_version", "str", "Language version, e.g. Node 24", "Which version?",
+             default=_runtime_version),
         Slot("steps", "str", "Steps to run, comma separated (lint, test, build)", "Which steps should it run?",
              default="lint, test, build"),
         Slot("triggers", "str", "When it runs", "When should it run?",
@@ -103,17 +131,26 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
              default=True),
         Slot("deploy_to_ecs", "bool", "Run it as an ECS Fargate service", "Should I deploy it to ECS Fargate?",
              default=False),
+        Slot("ci_deploy", "bool", "Add a GitHub Actions workflow that builds and pushes the image on push",
+             "Should I add a GitHub Actions workflow that builds and pushes the image?", default=True),
+        REGION,
     )),
     Intent("deploy_lambda", "Deploy a function to AWS Lambda.", "task", (
         Slot("trigger", "enum", "What invokes the function (manual: the user invokes it themselves)",
              "What should trigger the function: an HTTPS URL, API Gateway, a schedule, S3 uploads, or "
              "nothing (you invoke it yourself)?", required=True,
              options=("function_url", "api_gateway", "schedule", "s3_event", "manual")),
-        Slot("runtime", "str", "Lambda runtime id, e.g. nodejs24.x or python3.13", "Which runtime?",
-             default=_lambda_node_runtime),
+        Slot("runtime", "str", "Lambda runtime id, e.g. nodejs24.x or python3.13; just the language "
+             "(node, python) when no version is given", "Which runtime?", default=_lambda_node_runtime),
         Slot("source_dir", "str", "Folder with the function code", "Which folder has the code?", default="src"),
+        Slot("handler", "str", "Handler as file.function, e.g. index.handler", "What's the handler?",
+             default="index.handler"),
+        Slot("schedule", "str", "EventBridge schedule expression for the schedule trigger, e.g. rate(1 hour) "
+             "or cron(0 2 * * ? *) for 2am UTC daily", "How often should it run?", default=_lambda_schedule),
         Slot("memory_mb", "int", "Memory in MB", "How much memory?", default=256, min=128, max=10240),
         Slot("timeout_s", "int", "Timeout in seconds", "What timeout?", default=10, min=1, max=900),
+        Slot("ci_deploy", "bool", "Add a GitHub Actions workflow that deploys the code on push",
+             "Should I add a GitHub Actions deploy workflow?", default=True),
         REGION,
     )),
     Intent("deploy_static_site", "Host a static website (e.g. a React build) on S3 + CloudFront.", "task", (
@@ -143,6 +180,8 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
         Slot("max_nodes", "int", "Maximum number of nodes", "How many nodes at most?", default=3, min=1, max=20),
         REGION,
     )),
+    Intent("teardown", "Delete (tear down) the user's running InfraPilot sandbox, e.g. \"delete my site\" or "
+           "\"tear down my sandbox\". Not a question about how deleting works.", "teardown"),
     Intent("other", "Anything outside InfraPilot's scope (AWS infrastructure and CI/CD), or chit-chat.", "other"),
 ]}
 

@@ -345,6 +345,11 @@ Order: **GitHub Actions CI for Node → static site → Lambda → Dockerfile** 
 - **Version-aware output:** a post-processing check finds every `uses: owner/action@vX`, `node-version`, `FROM node:XX`, and runtime like `nodejs22.x`, then compares it with the registry. A mismatch either gets auto-fixed or fails validation.
 - **Validation loop (C11):** run `actionlint`, `hadolint`, `cfn-lint` (on `cdk synth` output), and `checkov`. Findings go back to the model, up to 3 retries. Only validated plans reach the user. Run locally in Docker first; in AWS, a Lambda container image (validators bundled), or CodeBuild if the image gets too large.
 - **Eval:** `eval/generation/cases.jsonl` (≥10 per intent). Metrics: validation pass rate on first try and after retries, version correctness = 1.0, and a rubric review by the other pair on 5 samples per intent.
+- **Status: GitHub Actions generator implemented** in [`assistant/`](../assistant/README.md#generators-c10) and wired into the Chat API (files returned with the "ready" reply, shown in the chat with a copy button). Deterministic templates, no model call; registry-pinned actions; OIDC deploy jobs for S3, Lambda and ECS. All 36 language × package manager × deploy target combinations pass actionlint and the pin check. Next: static site, Lambda and Dockerfile generators.
+- **Status: static site generator implemented.** CloudFormation template (private S3 + CloudFront with OAC, security headers, optional SPA routing and custom domain, optional GitHub OIDC deploy role scoped to the site) plus an optional deploy workflow. All 48 combinations pass cfn-lint, actionlint and checkov (4 cost-related or certificate checkov rules skipped with reasons in the template). Next: Lambda, then Dockerfile.
+- **Status: Lambda generator implemented.** CloudFormation template (arm64 function with placeholder code, least-privilege role, 30-day log group, one trigger: function URL, HTTP API, EventBridge Scheduler, S3 uploads or none; optional GitHub OIDC deploy role scoped to the function) plus an optional deploy workflow that zips the code and runs `update-function-code`. Node and Python; runtimes come from the version registry. All 20 combinations pass cfn-lint, actionlint and checkov (5 cost/setup checkov rules skipped with reasons, plus the public-URL rule for that trigger). Next: Dockerfile.
+- **Status: Dockerfile generator implemented.** Two-stage Dockerfile and .dockerignore for Node, Python, Java (Maven) and Go: current official images via the ECR Public mirror, numeric non-root users, a port health check, exec-form CMD. Optional CloudFormation template with an ECR repository (immutable tags, scan on push, 10-image lifecycle) and, for ECS, a VPC without NAT, an arm64 Fargate service that starts at 0 tasks until the workflow sets its image tag, circuit-breaker rollback and least-privilege roles; plus a workflow that builds for arm64 and rolls out. All 16 combinations pass hadolint, cfn-lint, actionlint and checkov (4 cost or not-applicable checkov rules skipped with reasons); each language's Dockerfile was built and run against a sample app. All four C10 generators from Phase 3 are done.
+- **Status: C11 validation implemented** ([`assistant/`](../assistant/README.md#validation-c11)). A container-image Lambda (`ValidatorFunction` in `InfraPilotChat`) runs actionlint, hadolint, cfn-lint and checkov on each generated file they understand; the chat Lambda calls it and reports "skipped" if it can't. An EventBridge rule pings it every 5 minutes so it's rarely cold (2026-11-24: on AWS a cold start had pushed the checks past their time limit, so they showed as "skipped"). All 36 workflows pass actionlint and checkov in the image (~2 s per check). No retry loop: the generators are templates, not a model, so a failed check is a template bug that the tests catch. Plans are also saved to S3 (`plans/<user>/<session>/<message>.json`, 30-day expiry) for the request workflow (C12).
 
 #### Feature 3.3: Frontend + sessions + auth (Pair B)
 - React app: chat thread with streaming/typing state, citation chips linking to sources, clarification questions rendered as quick-reply buttons, and a **plan view** (file tree, syntax-highlighted files, summary, validation badges).
@@ -387,10 +392,93 @@ Classify → (Clarify loop in chat) → Generate → Validate (retry ≤3) → S
 
 **E2E tests:** for each target, `samples/<target>` → chat request → approve → deploy → HTTP check on the output URL → teardown → verify the stack is gone. Tracked metrics: **deploy success rate**, time to deploy, teardown success = 100%.
 
+#### Deploy build order (Features 4.1 + 4.2)
+
+Each step needs the ones before it, except step 8. The generators (C10), validation (C11) and saved plans (`plans/<user>/<session>/<message>.json` in the artifacts bucket) already exist.
+
+**Status (2026-11-10): steps 0–2 done**, see [decision 004](decisions/004-sandbox-deploys.md). Change from the steps below: CloudFormation targets don't use CodeBuild. Step Functions calls CloudFormation directly with the `InfraPilotSandbox` service role, and the live log is the stack's events; CodeBuild comes back only for the ECS target (image build). `InfraPilotSandbox` (service role + permissions boundary) is deployed, and `infrapilot_assistant.sandbox.prepare` turns a plan into a sandbox bundle. Live test through the service role: static site (created in ~3 min, served the sample page, deleted in ~3 min), Lambda with a function URL, HTTP API, schedule and S3 trigger, and an ECR repository all deployed and deleted cleanly; a role without the boundary and a bucket outside `ip-sbx-*` were refused. Next: steps 3–4.
+
+**Status (2026-11-17): step 3 done (local), see [decision 005](decisions/005-deploy-requests.md).** Change: approval starts the deploy workflow instead of the workflow waiting on a task token; the `requests` record is the waiting state. The `requests` table (with a `by_user` history index), the seven `/requests` routes and the one-sandbox-per-user lock are built and tested; locally a dry-run deployer stands in for AWS. **Step 4 built (local tests):** two Step Functions workflows in `InfraPilotChat` (`deploy_workflow.py`). Deploy: CreateStack under the sandbox role with OnFailure=DELETE, a status check every 15 s, then the sandbox ops Lambda uploads the sample page and records the outputs. Teardown: empty buckets → DeleteStack → wait → `torn_down`. The sandbox role and boundary now have fixed names. Deployed and tested end to end on 2026-11-19 (static site live in ~3.5 min, torn down in ~3 min). Step 5 (janitor) built 2026-11-21.
+
+**0. Decisions first (both pairs)**
+- Account: deploys go into the team account as a temporary demo sandbox, not the user's own account.
+- Code: sandboxes run our `samples/` apps and placeholder code, not the user's code.
+- Who can deploy: any logged-in user, or team only. ECS and EKS stay team-only either way.
+- Limits: 1 active sandbox per user, deleted after 4 hours.
+
+**1. Sandbox foundation: `InfraPilotSandbox` stack (Pair B)**
+- Permissions boundary: allowed services only (S3, CloudFront, Lambda, API Gateway, Scheduler, ECR, ECS, VPC, logs), stacks named `ip-sbx-*`, resources tagged `lifecycle=ephemeral`.
+- CodeBuild deploy role: it can create IAM roles only if they carry the same boundary (`iam:PermissionsBoundary` condition), so a template can't create a role outside the limits.
+- CodeBuild project (`general1.small`, on demand): downloads the plan's files from S3, runs `aws cloudformation deploy --stack-name ip-sbx-<id> --tags lifecycle=ephemeral`, prints the stack outputs.
+- CloudWatch log group for builds (14 days).
+- *Done when:* a static site template deploys and deletes by hand through CodeBuild, and a template with a role that lacks the boundary is refused.
+
+**2. Generator changes for the sandbox (Pair A)**
+- Optional `PermissionsBoundary` parameter in all four CloudFormation templates, attached to every role they create. Without it, step 1 blocks every deploy.
+- Sandbox mode: no GitHub deploy role (no repo or OIDC trust in a sandbox); fixed values for parameters the sandbox doesn't need.
+- Something to show: a sample `index.html` uploaded after a static site deploys; the Lambda placeholder code already works; containers use a sample app's image.
+- Buckets emptied before delete: the static site and Lambda upload buckets can't be deleted with files in them (the ECR repository already has `EmptyOnDelete`).
+- `samples/`: small Node, Python and Go apps.
+
+**3. Request records + API (Pair B)**
+- DynamoDB `requests` table (C14): request id, user, intent, plan S3 key, status (`pending → approved → deploying → deployed / failed → torn_down`), stack name, outputs, timestamps.
+- Endpoints on the existing HTTP API, each checking that the request belongs to the logged-in user:
+  - `POST /requests` (from a saved plan)
+  - `POST /requests/{id}/approve`, `POST /requests/{id}/reject` (with feedback)
+  - `GET /requests/{id}` (status, outputs), `GET /requests/{id}/logs?next=`
+  - `POST /requests/{id}/teardown`
+  - `GET /requests` (history)
+- Refuse a new deploy while the user has an active sandbox.
+
+**4. Approval and deploy workflow: Step Functions (Pair B)**
+- Save request → wait for approval (task token, 24 h timeout) → CodeBuild with the `.sync` integration (no polling Lambda) → read stack outputs → record outcome.
+- Approve calls `SendTaskSuccess`; reject calls `SendTaskFailure` and the chat regenerates the plan with the feedback.
+- A failed deploy is marked failed and its half-built stack is deleted.
+
+**5. Teardown + janitor (Pair B)**
+- Teardown: empty the stack's buckets, `delete-stack`, wait, record `torn_down`.
+- Janitor: EventBridge Scheduler, hourly, deletes `ip-sbx-*` stacks older than 4 hours and marks them in the history.
+- **Status (2026-11-21): built.** An EventBridge rule (free) runs `api/infrapilot_api/janitor.py` every hour. It starts the normal teardown for sandboxes past `teardown_at` (also deploys stuck in `deploying`), retries teardowns stuck for an hour, deletes stray `ip-sbx-*` stacks with no live request after 4 hours, and releases one-sandbox locks left behind.
+
+**6. Frontend (Pair B)**
+- Plan card: Approve, Reject with a feedback box, cost note.
+- Live log panel, polling every 2 s while deploying.
+- Result: output links (site URL, function URL), **Tear down** button, countdown to automatic deletion.
+- History page.
+- **Status (2026-11-23): built** (`frontend/src/deploy.tsx`). Replies with a CloudFormation template get "Try it in a sandbox"; the card shows the cost note and checks, Approve, and Reject with feedback (sent to the chat so it redoes the plan); a live log while it deploys; links, Tear down and a countdown when it's live; and a Deploys page with the history. Tried in the browser against the local API (dry run).
+
+**Users' own code ([decision 006](decisions/006-user-code.md), 2026-11-24).** Users can link a public GitHub repo, which is read for context only (it fills in the chat's questions, like the build folder), and, next, upload a built static site as a zip. Users' code is never run in the team account (no uploaded Lambda code, no building from a repo). **Status: repo reading built and deployed** (`assistant/infrapilot_assistant/repo.py`). **Zip upload built** (`api/infrapilot_api/site_zip.py`, `POST /requests/{id}/upload` and `/upload/check`, an upload box on the deploy card for static sites). The running list of what's left is in [`TODO.md`](TODO.md).
+
+**7. Deploy targets, one at a time (both pairs)**
+1. Static site: the first end-to-end run.
+2. Lambda, each trigger.
+3. GitHub Actions: commit or PR to a team sample repo (GitHub token in SSM).
+4. Container on ECS: CodeBuild (privileged) builds the sample image, pushes to ECR, updates the stack's image tag. Same-day teardown.
+5. EKS: after its generator exists, scheduled test windows only.
+
+Each target gets the E2E test above.
+
+**8. Teardown from chat (Pair A, optional)**
+- A `teardown` intent: "delete my site" → list the user's active sandboxes → confirm → the same teardown endpoint.
+- **Status (2026-11-28): built** (#25). The chat finds the user's one sandbox, says what it is (its summary and link) and asks; "yes" runs `DeployService.teardown`, which checks the owner and status again. "No", or any other message, keeps it. Intent eval: 127 cases, intent and action accuracy 100%, including 5 teardown requests and 2 "how do I delete…" questions that stay `qa`.
+
+**Cost:** CodeBuild ≈ $0.005/build minute (free tier for `general1.small` if the account still qualifies); Step Functions within the free tier; static site and Lambda sandboxes ≈ $0; ECS ≈ $0.015/hour while running. No new paid services.
+
 #### Feature 4.3: Explain scan results and build failures + container/EKS generators (Pair A)
 - `explain_failure` intent: user pastes a failed GitHub Actions log, CodeBuild log, `checkov`/`trivy`/`cfn-lint` output, or ECS stopped-task reason. The assistant parses rule IDs and error codes, retrieves with a `doc_type in (rule, troubleshooting)` filter, and answers with the cause, the fix, and the pinned current versions.
 - **Eval:** `eval/explain/cases.jsonl`, ≥25 real failure logs (create them by breaking the sample apps on purpose). Metrics: correct root cause (judge + manual), the fix validates when applied, citation accuracy.
+- **Status (2026-12-01): explaining pasted failures improved** (#30). Tested on 31 real failure logs: cfn-lint, actionlint, hadolint, checkov, failed CloudFormation stacks and Lambda functions that crash. The eval is kept locally for now. Changes:
+  - A log pasted with a question above it is now treated as a failure to explain.
+  - The pasted output goes to the model as evidence, under its own Cause/Fix prompt.
+  - The chat now accepts 8,000 characters, so longer logs fit.
+  - Root cause went from 0.46 to 0.95, and intent from 0.87 to 1.00.
+  - The `doc_type` filter wasn't needed: the rule IDs in the log already find the right pages.
 - Generators for `containerize` (Dockerfile + ECR/ECS CDK) and `eks_cluster` (cluster + node group + autoscaler + Deployment/Service/HPA manifests), with `checkov`/`trivy` in the validation loop.
+- **Status (2026-12-01): EKS generator built** (#31, `generators/eks.py`). It's a CloudFormation template, not eksctl, like the other generators. Choices:
+  - Karpenter runs through **EKS Auto Mode**, so there's no Helm chart or controller IAM to maintain. A NodePool caps it at max_nodes.
+  - The Cluster Autoscaler uses a managed node group and EKS Pod Identity.
+  - Public subnets only (no NAT), a ClusterIP Service (no load balancer), and the API limited to `AdminCidr`.
+  - checkov now scans Kubernetes manifests. It's not deployed: EKS stays team-only, in scheduled test windows.
 
 **AWS used in Phase 4:** Step Functions, CodeBuild, CloudFormation, IAM (roles, permission boundaries, OIDC provider), CloudWatch Logs, DynamoDB, S3, SSM Parameter Store, ECR, ECS Fargate, (EKS + EC2 + ELB in test windows only), EventBridge Scheduler.
 
@@ -475,6 +563,7 @@ The eval datasets are versioned in git. Each run writes a dated report, and regr
 | Budgets | $30/month budget, alerts at 50/80/100%, Cost Anomaly Detection |
 | Separate stacks | `lifecycle=ephemeral` stacks can be destroyed without touching the RAG/app stacks |
 | Janitor | Hourly scheduled Lambda deletes `ip-sbx-*` stacks older than 4 h |
+| Warm validator | An EventBridge rule pings the validator Lambda every 5 minutes, so file checks don't come back "skipped" after a cold start (free tier). One copy always on (provisioned concurrency) was considered: ~$17/month at 2 GB and blocked by the account's Lambda limit of 10, so not used (2026-11-24) |
 | Teardown script | `scripts/teardown.sh [--ephemeral \| --all]` runs `cdk destroy` in dependency order and empties buckets |
 | Model spend | gpt-5.4-mini for intent and answers, a larger model only for judging; reranking off by default; no third-party Bedrock (Marketplace) models without approval; cap `max_tokens`; cache embeddings by content hash; evals run per milestone, not per PR |
 | Ingestion spend | Content hashing + KB incremental sync re-embeds only changed docs; crawl page caps |
@@ -493,6 +582,8 @@ Rough expectation with this discipline: **well under $30/month**, with the EKS t
 6. **Sheet gaps:** add Lambda, static-site, EKS autoscaling, and GitHub Actions troubleshooting sources (see Feature 1.1).
 
 ## 10. Immediate next steps (this week)
+
+The current to-do list is [`TODO.md`](TODO.md); the list below is from the start of the project.
 
 - [ ] Assign pairs (A: Knowledge & Generation, B: Platform & Delivery)
 - [ ] Pair B: Budgets + anomaly alerts, Identity Center users, Bedrock model access, CDK bootstrap, repo CI
