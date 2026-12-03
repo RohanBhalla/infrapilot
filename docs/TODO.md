@@ -48,8 +48,9 @@ Last updated: 2026-12-01
 ## Later: hardening and demo (Phases 5 and 6)
 
 - [ ] Phase 5: end-to-end evaluation and hardening
+  - [x] Infra tests run on a fresh clone: a stand-in `versions.json` in `infra/tests/fixtures/` (they failed without the data pipeline's file)
+
 - [ ] Phase 6: stretch goals and the demo
-- [ ]   - [x] Infra tests run on a fresh clone: a stand-in `versions.json` in `infra/tests/fixtures/` (they failed without the data pipeline's file)
 
 ## Not doing (decision 006)
 
