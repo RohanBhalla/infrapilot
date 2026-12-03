@@ -77,7 +77,7 @@ def _delete(stack: dict) -> None:
 def sweep(now: datetime | None = None) -> dict:
     now = now or utcnow()
     store = ops._service().requests
-    done: dict[str, list[str]] = {"expired": [], "retried": [], "orphans": [], "unlocked": []}
+    done: dict[str, list[str]] = {"expired": [], "retried": [], "orphans": [], "unlocked": [], "failed": []}
 
     live = set()
     for stack in _stacks():
@@ -99,6 +99,7 @@ def sweep(now: datetime | None = None) -> dict:
                 done["orphans"].append(name)
         except Exception:  # one bad stack mustn't stop the rest
             logger.exception("couldn't clean up a sandbox", extra={"stack": name})
+            done["failed"].append(name)
 
     for user, rid in store.locks():
         try:
@@ -112,11 +113,21 @@ def sweep(now: datetime | None = None) -> dict:
             done["unlocked"].append(rid)
         except Exception:
             logger.exception("couldn't check a lock", extra={"request_id": rid})
+            done["failed"].append(rid)
     return done
+
+
+class SweepFailed(RuntimeError):
+    """Raised after a sweep that couldn't clean up everything, so the run counts as a Lambda error."""
 
 
 @logger.inject_lambda_context(clear_state=True)
 def handler(event, context):
     done = sweep()
     logger.info("sweep done", extra=done)
+    if done["failed"]:
+        # The sweep keeps going past a bad sandbox, so without this the run would still succeed and
+        # a sandbox left running (and costing money) would go unnoticed. As an error, it shows in
+        # the function's Errors metric, which the JanitorErrors alarm watches (infra monitoring.py).
+        raise SweepFailed(f"{len(done['failed'])} sandbox clean-up(s) failed: {', '.join(done['failed'])}")
     return done
