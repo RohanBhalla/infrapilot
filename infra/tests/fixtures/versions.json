@@ -1,0 +1,3 @@
+{
+  "nodejs": {"tool": "nodejs", "latest": "26.11.1", "lts": "24.21.0", "extra": {}}
+}
