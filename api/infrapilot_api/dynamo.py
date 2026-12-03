@@ -67,11 +67,8 @@ class DynamoSessionStore:
                 return items
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
-    def get(self, user: str, session_id: str) -> Session | None:
-        items = self._items(user, session_id)
-        meta = next((i for i in items if i["SK"].endswith("#META")), None)
-        if meta is None:
-            return None
+    @staticmethod
+    def _session(session_id: str, meta: dict, message_items: list[dict]) -> Session:
         dialog = meta.get("dialog") or {}
         # Older items (the first test Lambda) stored the dialog as a map instead of JSON text.
         dialog = DialogState.model_validate_json(dialog) if isinstance(dialog, str) else \
@@ -80,9 +77,34 @@ class DynamoSessionStore:
             Message(id=i["message_id"], role=i["role"], content=i["content"], created_at=i["created_at"],
                     citations=json.loads(i.get("citations") or "[]"), refused=i.get("refused"),
                     files=json.loads(i.get("files") or "[]"))
-            for i in items if "#MESSAGE#" in i["SK"]  # SK order = time order
+            for i in message_items
         ]
         return Session(id=session_id, created_at=meta["created_at"], messages=messages, dialog=dialog)
+
+    def get(self, user: str, session_id: str) -> Session | None:
+        """The whole session, for showing a chat (GET /sessions/{id})."""
+        items = self._items(user, session_id)
+        meta = next((i for i in items if i["SK"].endswith("#META")), None)
+        if meta is None:
+            return None
+        return self._session(session_id, meta, [i for i in items if "#MESSAGE#" in i["SK"]])  # SK order = time
+
+    def recent(self, user: str, session_id: str, limit: int) -> Session | None:
+        """The task state and only the newest `limit` messages, for answering a new message.
+
+        `get` reads every message (and every generated file) in the session, so each reply in a long
+        chat read more than the last one, though the classifier only looks at the last few. This
+        reads the META item and then the newest messages, newest first, and puts them back in order.
+        """
+        pk = Key("PK").eq(self._pk(user))
+        meta = self.table.query(KeyConditionExpression=pk & Key("SK").eq(f"SESSION#{session_id}#META"),
+                                ConsistentRead=True).get("Items", [])
+        if not meta:
+            return None
+        newest = self.table.query(
+            KeyConditionExpression=pk & Key("SK").begins_with(f"SESSION#{session_id}#MESSAGE#"),
+            ScanIndexForward=False, Limit=limit, ConsistentRead=True).get("Items", []) if limit > 0 else []
+        return self._session(session_id, meta[0], list(reversed(newest)))
 
     def append(self, user: str, session_id: str, *messages: Message) -> None:
         expires = self._expires()

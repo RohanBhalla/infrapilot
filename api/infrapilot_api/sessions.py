@@ -17,6 +17,7 @@ from .schemas import Message, Session
 class SessionStore(Protocol):
     def create(self, user: str) -> Session: ...
     def get(self, user: str, session_id: str) -> Session | None: ...
+    def recent(self, user: str, session_id: str, limit: int) -> Session | None: ...
     def append(self, user: str, session_id: str, *messages: Message) -> None: ...
     def save_dialog(self, user: str, session_id: str, dialog: DialogState) -> None: ...
 
@@ -41,6 +42,16 @@ class InMemorySessionStore:
         with self._lock:
             s = self._sessions.get((user, session_id))
             return s.model_copy(deep=True) if s else None
+
+    def recent(self, user: str, session_id: str, limit: int) -> Session | None:
+        """The session with only its newest `limit` messages (see DynamoSessionStore.recent)."""
+        with self._lock:
+            s = self._sessions.get((user, session_id))
+            if s is None:
+                return None
+            copy = s.model_copy(deep=True)
+        copy.messages = copy.messages[-limit:] if limit > 0 else []
+        return copy
 
     def append(self, user: str, session_id: str, *messages: Message) -> None:
         with self._lock:
