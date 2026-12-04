@@ -87,6 +87,31 @@ def test_a_failed_teardown_start_leaves_the_request_to_try_next_hour(jan):
     assert store.get(req.id).status == "failed"
 
 
+def test_a_run_with_failed_cleanups_is_reported_as_an_error(jan):
+    """The sweep carries on past a bad sandbox, then fails the run so the JanitorErrors alarm fires."""
+    h, store, sfn = jan
+    bad, good = live(store, hours_left=-1), live(store, hours_left=-1)
+    h._clients["cloudformation"] = FakeCfn(summaries=[summary(bad.stack_name), summary(good.stack_name)])
+    start = sfn.start_execution
+
+    def flaky(**kw):
+        if json.loads(kw["input"])["request_id"] == bad.id:
+            raise RuntimeError("throttled")
+        start(**kw)
+
+    sfn.start_execution = flaky
+    with pytest.raises(janitor.SweepFailed, match=bad.stack_name):
+        janitor.handler({}, Ctx())
+    assert [s["request_id"] for s in sfn.started] == [good.id]  # the good one was still torn down
+    assert store.get(bad.id).status == "deployed"  # the bad one is left for the next hour
+
+
+def test_a_clean_run_reports_no_failures(jan):
+    h, store, _ = jan
+    h._clients["cloudformation"] = FakeCfn(summaries=[])
+    assert janitor.handler({}, Ctx())["failed"] == []
+
+
 def test_stray_sandbox_stacks_are_deleted_after_four_hours(jan):
     h, store, _ = jan
     done = new()

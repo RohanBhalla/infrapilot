@@ -37,6 +37,7 @@ from constructs import Construct
 from .chat_bundle import chat_code
 from .deploy_workflow import DeployWorkflow
 from .helpers import describe_cdk_helpers
+from .monitoring import Monitoring
 from .sandbox_stack import boundary_arn
 
 REPO = Path(__file__).resolve().parents[2]
@@ -258,6 +259,10 @@ class ChatStack(Stack):
                              ("/requests/{request_id}/logs", apigw.HttpMethod.GET),
                              ("/pull-requests", apigw.HttpMethod.POST)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
+
+        # Alarms, email alerts, a monthly budget and a dashboard (monitoring.py).
+        Monitoring(self, "Monitoring", chat_fn=chat_fn, validator=validator, ops=workflow.ops,
+                   janitor=workflow.janitor, deploy=workflow.deploy, teardown=workflow.teardown, api=api)
 
         # The frontend reads these at startup, so nobody copies IDs into a .env file to deploy.
         config = {
