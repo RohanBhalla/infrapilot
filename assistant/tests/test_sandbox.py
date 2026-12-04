@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from infrapilot_assistant import sandbox
+from infrapilot_assistant import samples, sandbox
 from infrapilot_assistant.dialog import _resolved
 from infrapilot_assistant.generators import generate, lambda_function as lf
 from infrapilot_assistant.intents import INTENTS
@@ -74,9 +74,30 @@ def test_static_sites_get_a_sample_page():
     assert bundle("deploy_lambda", trigger="manual").uploads == {}
 
 
+@pytest.mark.parametrize("language,start", [("node", 'CMD ["node", "server.js"]'),
+                                             ("python", 'CMD ["python", "main.py"]'),
+                                             ("go", 'ENTRYPOINT ["/app"]')])
+def test_container_sandboxes_build_the_plans_dockerfile_around_a_sample_app(language, start):
+    plan = plan_for("containerize", language=language, app_port=3000, deploy_to_ecs=True, ci_deploy="no")
+    b = sandbox.prepare(plan, RID, BOUNDARY)
+    assert b.app_port == 3000 and b.build_files[".dockerignore"]
+    dockerfile = b.build_files["Dockerfile"]
+    assert dockerfile.endswith(f"ENV PORT=3000\n{start}\n")
+    original = next(f.content for f in plan.files if f.path == "Dockerfile")
+    assert dockerfile.split("# Sandbox only")[0] == original.rsplit(original.splitlines()[-1], 1)[0]
+    assert set(b.build_files) - {"Dockerfile", ".dockerignore"} == set(samples.APPS[language])
+    roles = [r for r in b.template["Resources"].values() if r["Type"] == "AWS::IAM::Role"]
+    assert roles and all(r["Properties"]["PermissionsBoundary"] == BOUNDARY for r in roles)
+
+
+def test_an_ecr_only_plan_has_nothing_to_build():
+    b = bundle("containerize", language="node", app_port=3000, ci_deploy="no")
+    assert b.build_files == {} and b.app_port is None
+
+
 @pytest.mark.parametrize("intent,params,reason", [
     ("deploy_static_site", {"custom_domain": "example.com"}, "CertificateArn"),
-    ("containerize", {"language": "go", "app_port": 8080, "deploy_to_ecs": True}, "EC2 and ECS"),
+    ("containerize", {"language": "java", "app_port": 8080, "deploy_to_ecs": True}, "Java build"),
     ("containerize", {"language": "go", "app_port": 8080, "push_to_ecr": False}, "no AWS template"),
     ("cicd_github_actions", {"language": "node"}, "no AWS template"),
 ])

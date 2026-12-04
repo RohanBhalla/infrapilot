@@ -50,6 +50,7 @@ def test_lambda_can_read_only_the_key_and_search_only_the_kb(built):
                  for s in statements}
     assert by_action["bedrock:Retrieve"] == KB_ARN
     assert "parameter/infrapilot/openai-api-key" in str(by_action["ssm:GetParameter"])
+    assert "parameter/infrapilot/github-token" in str(by_action["ssm:GetParameter"])
     assert not any("OPENAI_API_KEY" in str(f) for f in t.find_resources("AWS::Lambda::Function").values())
 
 
@@ -71,6 +72,7 @@ def test_session_routes_need_cognito_and_health_does_not(built):
         "POST /requests/{request_id}/upload/check": "JWT",
         "POST /requests/{request_id}/teardown": "JWT",
         "GET /requests/{request_id}/logs": "JWT",
+        "POST /pull-requests": "JWT",
     }
 
 
@@ -214,3 +216,20 @@ def test_validator_is_kept_warm_every_five_minutes(built):
     t.has_resource_properties("AWS::Events::Rule", {
         "ScheduleExpression": "rate(5 minutes)",
         "Targets": [Match.object_like({"Input": '{"warm":true}'})]})
+
+
+def test_container_sandboxes_build_with_codebuild_and_push_only_to_sandbox_repositories(built):
+    import json
+
+    _, t = built
+    t.has_resource_properties("AWS::CodeBuild::Project", {"Environment": Match.object_like({
+        "Type": "ARM_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "PrivilegedMode": True})})
+    create = next(json.dumps(m["Properties"]["DefinitionString"])
+                  for m in t.find_resources("AWS::StepFunctions::StateMachine").values()
+                  if "createStack" in json.dumps(m["Properties"]["DefinitionString"]))
+    for expected in ("codebuild:startBuild.sync", "updateStack", "UsePreviousTemplate", "build_params", "UPDATE_COMPLETE"):
+        assert expected in create
+    statements = [s for p in t.find_resources("AWS::IAM::Policy").values()
+                  for s in p["Properties"]["PolicyDocument"]["Statement"]]
+    pushes = [s for s in statements if "ecr:PutImage" in str(s["Action"])]
+    assert pushes and all("repository/ip-sbx-*" in str(s["Resource"]) for s in pushes)

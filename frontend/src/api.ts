@@ -207,6 +207,20 @@ function post<T>(path: string, body?: unknown): Promise<T> {
 
 const req = (id: string) => `/requests/${encodeURIComponent(id)}`;
 
+export interface PullRequest {
+  url: string;
+  number: number;
+  repo: string;
+  branch: string;
+  existing: boolean;
+}
+
+/** Open a generated GitHub Actions workflow as a pull request in the team sample repo. */
+export const pullRequests = {
+  open: (sessionId: string, messageId: string) =>
+    post<PullRequest>("/pull-requests", { session_id: sessionId, message_id: messageId }),
+};
+
 export const deploys = {
   create: (sessionId: string, messageId: string) =>
     post<DeployRequest>("/requests", { session_id: sessionId, message_id: messageId }),

@@ -7,7 +7,7 @@ removed with another. Nothing is created by hand in the console.
 
 | Stack | What it creates |
 |---|---|
-| `InfraPilotChat` | The chat app: S3 + CloudFront website, Cognito login, API Gateway HTTP API with a Cognito JWT authorizer, the chat Lambda (`api/infrapilot_api/lambda_handler.py`: the assistant, searching `InfraPilotKnowledge`), the DynamoDB session table, the validator Lambda (container image with actionlint, hadolint, cfn-lint and checkov, for generated files) the artifacts bucket (generated plans, deleted after 30 days; users' site zips, uploaded by the browser with a presigned POST and deleted after a day), the `requests` table (deploy requests and history) and the sandbox deploy and teardown workflows (Step Functions plus a small ops Lambda, `deploy_workflow.py`) and the janitor (a Lambda run every hour by an EventBridge rule that tears down sandboxes past their 4 hours) |
+| `InfraPilotChat` | The chat app: S3 + CloudFront website, Cognito login, API Gateway HTTP API with a Cognito JWT authorizer, the chat Lambda (`api/infrapilot_api/lambda_handler.py`: the assistant, searching `InfraPilotKnowledge`), the DynamoDB session table, the validator Lambda (container image with actionlint, hadolint, cfn-lint and checkov, for generated files) the artifacts bucket (generated plans, deleted after 30 days; users' site zips, uploaded by the browser with a presigned POST and deleted after a day), the `requests` table (deploy requests and history) and the sandbox deploy and teardown workflows (Step Functions plus a small ops Lambda, `deploy_workflow.py`, and a CodeBuild project that builds container sandboxes' images) and the janitor (a Lambda run every hour by an EventBridge rule that tears down sandboxes past their 4 hours) |
 | `InfraPilotKnowledge` | Document search plus source-scoped ingestion: S3 docs bucket, S3 Vectors index, Bedrock Knowledge Base, source Lambda, retained pipeline-state tables, and a Step Functions Map (Titan Text Embeddings V2, no re-chunking) |
 | `InfraPilotSandbox` | Limits for sandbox deploys ([decision 004](../docs/decisions/004-sandbox-deploys.md)): the CloudFormation service role that every `ip-sbx-*` stack runs as (allowed resource types only, `ip-sbx-*` names, never resources tagged `lifecycle=persistent`) and the permissions boundary every role in a sandbox must carry. Free; nothing runs on its own. The role and boundary have fixed names (`InfraPilotSandboxCloudFormation`, `InfraPilotSandboxBoundary`) so `InfraPilotChat` can refer to them |
 
@@ -44,6 +44,15 @@ your shell history):
 ```bash
 read -s "KEY?OpenAI key: " && aws ssm put-parameter --region us-east-1 \
   --name /infrapilot/openai-api-key --type SecureString --value "$KEY" && unset KEY
+```
+
+The "Open a pull request" button puts generated GitHub Actions workflows into the team sample repo
+(`GITHUB_SAMPLE_REPO` in `chat_stack.py`). It needs a fine-grained GitHub token for that repo only,
+with Contents, Pull requests and Workflows set to read and write, stored the same way:
+
+```bash
+read -s "TOKEN?GitHub token: " && aws ssm put-parameter --region us-east-1 \
+  --name /infrapilot/github-token --type SecureString --value "$TOKEN" && unset TOKEN
 ``` Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
 deploys with:
 

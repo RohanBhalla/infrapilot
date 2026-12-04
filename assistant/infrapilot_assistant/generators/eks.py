@@ -233,6 +233,14 @@ def _template(auto: bool, version: str, instance_type: str, max_nodes: int, name
             "      StorageConfig:",
             "        BlockStorage:",
             "          Enabled: true",
+            "",
+            "  # Auto Mode doesn't include metrics-server, and without it the Horizontal Pod Autoscaler has",
+            "  # no CPU numbers. It runs on Auto Mode's system nodes.",
+            "  MetricsServer:",
+            "    Type: AWS::EKS::Addon",
+            "    Properties:",
+            "      ClusterName: !Ref Cluster",
+            "      AddonName: metrics-server",
         ]
     else:
         out += [

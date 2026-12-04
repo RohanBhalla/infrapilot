@@ -2,8 +2,8 @@
 // live log while it deploys, the result with its links, the Tear down button and a countdown to
 // automatic deletion, and the history of the user's deploys.
 import { useEffect, useRef, useState } from "react";
-import { MOVING_STATUSES, deploys } from "./api";
-import type { ChatMessage, DeployRequest, Plan, RequestStatus, StackEvent } from "./api";
+import { MOVING_STATUSES, deploys, pullRequests } from "./api";
+import type { ChatMessage, DeployRequest, Plan, PullRequest, RequestStatus, StackEvent } from "./api";
 
 const POLL_MS = 2000;
 
@@ -22,6 +22,17 @@ export function hasTemplate(message: ChatMessage): boolean {
   return (message.files ?? []).some(
     (f) => /\.ya?ml$/.test(f.path) && f.content.includes("AWSTemplateFormatVersion"),
   );
+}
+
+/** A container plan with an ECS service: the sandbox builds an image and runs a Fargate task. */
+function runsContainer(message: ChatMessage): boolean {
+  return (message.files ?? []).some((f) => f.content.includes("AWS::ECS::Service"));
+}
+
+/** A GitHub Actions workflow can be opened as a pull request in the team sample repo. */
+export function hasWorkflow(message: ChatMessage): boolean {
+  const files = message.files ?? [];
+  return files.length > 0 && files.every((f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f.path));
 }
 
 function message(err: unknown, fallback: string): string {
@@ -378,10 +389,54 @@ export function DeployPanel({ sessionId, message: reply, plan, request, onChange
           <button className="auth-button" type="button" disabled={busy} onClick={() => void start()}>
             {busy ? "Checking the plan…" : request ? "Deploy again in a sandbox" : "Try it in a sandbox"}
           </button>
-          <span className="deploy-muted">Free test deploy, deleted after 4 hours</span>
+          <span className="deploy-muted">
+            {runsContainer(reply)
+              ? "Test deploy on ECS: about 2¢ an hour while it runs, deleted after 4 hours"
+              : "Free test deploy, deleted after 4 hours"}
+          </span>
         </div>
       )}
       {refusal && <p className="deploy-inline-error">{refusal}</p>}
+    </div>
+  );
+}
+
+/** Under a reply with a workflow: "Open a pull request", then a link to it. */
+export function PullRequestPanel({ sessionId, message: reply }: { sessionId: string; message: ChatMessage }) {
+  const [busy, setBusy] = useState(false);
+  const [pr, setPr] = useState<PullRequest | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function open() {
+    setBusy(true);
+    setError(null);
+    try {
+      setPr(await pullRequests.open(sessionId, reply.id));
+    } catch (err) {
+      setError(message(err, "Couldn't open the pull request."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="deploy-panel">
+      {pr ? (
+        <p className="deploy-start">
+          <a href={pr.url} target="_blank" rel="noreferrer">
+            Pull request #{pr.number} in {pr.repo}
+          </a>
+          <span className="deploy-muted">{pr.existing ? "Already open for this reply" : "Opened just now"}</span>
+        </p>
+      ) : (
+        <div className="deploy-start">
+          <button className="auth-button" type="button" disabled={busy} onClick={() => void open()}>
+            {busy ? "Opening the pull request…" : "Open a pull request"}
+          </button>
+          <span className="deploy-muted">Adds this workflow to the team sample repo</span>
+        </div>
+      )}
+      {error && <p className="deploy-inline-error">{error}</p>}
     </div>
   );
 }

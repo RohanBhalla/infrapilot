@@ -454,7 +454,9 @@ Each step needs the ones before it, except step 8. The generators (C10), validat
 2. Lambda, each trigger.
 3. GitHub Actions: commit or PR to a team sample repo (GitHub token in SSM).
 4. Container on ECS: CodeBuild (privileged) builds the sample image, pushes to ECR, updates the stack's image tag. Same-day teardown.
+   **Status (2026-12-04): built and tried on AWS.** The image is the plan's Dockerfile around a team sample app (`assistant/infrapilot_assistant/samples.py`), never the user's code.
 5. EKS: after its generator exists, scheduled test windows only.
+   **Status (2026-12-04): first window run** (`eval/e2e/eks_window.py`): Auto Mode cluster, sample app, HPA scale-out, all deleted in 25 minutes.
 
 Each target gets the E2E test above.
 

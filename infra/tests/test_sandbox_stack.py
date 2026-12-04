@@ -68,7 +68,7 @@ def sandbox_resource_types():
 
 
 def test_every_sandbox_resource_type_has_a_permission(t):
-    services = {"ApiGatewayV2": "apigateway", "CloudFront": "cloudfront", "ECR": "ecr", "IAM": "iam",
+    services = {"ApiGatewayV2": "apigateway", "CloudFront": "cloudfront", "EC2": "ec2", "ECR": "ecr", "ECS": "ecs", "IAM": "iam",
                 "Lambda": "lambda", "Logs": "logs", "S3": "s3", "Scheduler": "scheduler"}
     s = statements(t, "InfraPilot sandbox: what CloudFormation")
     allowed = {a.split(":")[0] for st in s if st["Effect"] == "Allow" for a in as_list(st["Action"])}
