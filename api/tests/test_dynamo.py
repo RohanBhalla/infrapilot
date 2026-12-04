@@ -54,6 +54,24 @@ def test_users_cannot_see_each_others_sessions(store):
 
 def test_unknown_session_is_none(store):
     assert store.get("alice", "nope") is None
+    assert store.recent("alice", "nope", 6) is None
+
+
+def test_recent_reads_only_the_newest_messages_in_order(store):
+    from datetime import datetime, timedelta, timezone
+
+    s = store.create("alice")
+    store.save_dialog("alice", s.id, DialogState(intent="deploy_lambda", status="collecting"))
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    store.append("alice", s.id, *[Message(id=f"m{n}", role="user" if n % 2 == 0 else "assistant",
+                                          content=f"message {n}", created_at=start + timedelta(seconds=n))
+                                  for n in range(10)])
+    recent = store.recent("alice", s.id, 6)
+    assert [m.id for m in recent.messages] == ["m4", "m5", "m6", "m7", "m8", "m9"]  # oldest of the six first
+    assert recent.dialog.intent == "deploy_lambda" and recent.id == s.id
+    assert [m.id for m in store.get("alice", s.id).messages] == [f"m{n}" for n in range(10)]  # get still reads all
+    assert store.recent("alice", s.id, 0).messages == []
+    assert store.recent("bob", s.id, 6) is None  # still only the owner's partition
 
 
 def test_items_expire(store):

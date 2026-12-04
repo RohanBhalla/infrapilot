@@ -12,6 +12,7 @@ import os
 import time
 from typing import Callable
 
+from infrapilot_assistant.classifier import HISTORY_TURNS
 from infrapilot_assistant.generators import generate
 from infrapilot_assistant.plan import Plan
 from infrapilot_rag.models import Citation
@@ -82,7 +83,11 @@ class ChatService:
         return session
 
     def post_message(self, user: str, session_id: str, body: MessageIn) -> MessageOut:
-        session = self.get_session(user, session_id)
+        # Only the task state and the messages the classifier reads, not the whole chat: a long
+        # chat would otherwise make every reply slower and costlier (GET /sessions/{id} reads it all).
+        session = self.store.recent(user, session_id, HISTORY_TURNS)
+        if session is None:
+            raise NotFound("session not found")
         self._build()
         answers, assistant = self._answers, self._assistant
         started = time.monotonic()

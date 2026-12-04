@@ -31,10 +31,11 @@ class ScriptedClassifier:
     """Returns queued classifications; defaults to a plain question."""
 
     def __init__(self, *queue):
-        self.queue, self.calls = list(queue), 0
+        self.queue, self.calls, self.history = list(queue), 0, []
 
     def classify(self, message, state, history=()):
         self.calls += 1
+        self.history = list(history)
         if self.queue:
             c = self.queue.pop(0)
             if isinstance(c, Exception):
@@ -141,6 +142,18 @@ def test_history_is_kept(setup):
     client.post(f"/sessions/{sid}/messages", json={"content": "first question"})
     msgs = client.get(f"/sessions/{sid}").json()["messages"]
     assert [m["role"] for m in msgs] == ["user", "assistant"] and msgs[0]["content"] == "first question"
+
+
+def test_long_chat_sends_only_recent_history_to_the_classifier():
+    from infrapilot_assistant.classifier import HISTORY_TURNS
+
+    client, _, clf = make()
+    sid = new_session(client)
+    for n in range(5):  # 10 stored messages: 5 questions + 5 answers
+        assert client.post(f"/sessions/{sid}/messages", json={"content": f"question {n}"}).status_code == 200
+    assert len(clf.history) == HISTORY_TURNS  # the last question saw only the newest 6 of the 8 before it
+    assert clf.history[-1].role == "assistant" and clf.history[-2].content == "question 3"
+    assert len(client.get(f"/sessions/{sid}").json()["messages"]) == 10  # the chat itself is all there
 
 
 def test_unknown_session_is_404(setup):
