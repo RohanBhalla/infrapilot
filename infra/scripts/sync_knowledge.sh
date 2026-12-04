@@ -32,7 +32,8 @@ DEST="s3://$BUCKET/kb_export/"
 
 # Safety check: how many files would the sync delete, out of how many in the bucket?
 LOCAL=$(find "$SRC" -type f | wc -l | tr -d ' ')
-REMOTE=$(aws s3 ls "$DEST" --recursive | wc -l | tr -d ' ')
+# `aws s3 ls` exits 1 when nothing matches (an empty bucket, a first upload): that's 0 files, not an error.
+REMOTE=$( { aws s3 ls "$DEST" --recursive || true; } | wc -l | tr -d ' ')
 DELETES=$(aws s3 sync "$SRC" "$DEST" --delete --dryrun | grep -c '^(dryrun) delete:' || true)
 echo "Local files: $LOCAL. In the bucket: $REMOTE. The sync would delete: $DELETES."
 if [ "$FORCE" = false ]; then

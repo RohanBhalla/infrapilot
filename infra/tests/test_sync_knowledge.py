@@ -18,8 +18,11 @@ FAKE_AWS = """#!/usr/bin/env bash
 echo "$*" >> "$AWS_LOG"
 case "$*" in
   "cloudformation describe-stacks"*) echo fake-output ;;
-  "s3 ls"*) for i in $(seq 1 "$FAKE_REMOTE"); do echo "2026-12-01 00:00:00 100 kb_export/f$i.md"; done ;;
-  "s3 sync"*"--dryrun"*) for i in $(seq 1 "$FAKE_DELETES"); do echo "(dryrun) delete: s3://b/kb_export/f$i.md"; done ;;
+  # Like the real CLI, `s3 ls` exits 1 when there's nothing to list.
+  "s3 ls"*) for ((i=1; i<=FAKE_REMOTE; i++)); do echo "2026-12-01 00:00:00 100 kb_export/f$i.md"; done
+            [ "$FAKE_REMOTE" -gt 0 ] || exit 1 ;;
+  # A C-style loop: `seq 1 0` counts down on macOS instead of printing nothing.
+  "s3 sync"*"--dryrun"*) for ((i=1; i<=FAKE_DELETES; i++)); do echo "(dryrun) delete: s3://b/kb_export/f$i.md"; done ;;
   "bedrock-agent start-ingestion-job"*) echo job-1 ;;
   "bedrock-agent get-ingestion-job"*"--output text"*) echo COMPLETE ;;
   *) ;;
