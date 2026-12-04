@@ -37,8 +37,13 @@ Last updated: 2026-12-04
 ## Later: deploy plan (Features 4.2 and 4.3)
 
 - [x] Step 7.3: GitHub Actions target: "Open a pull request" under a workflow reply puts it in the team sample repo `RohanBhalla/infrapilot-sample-site` (fine-grained token in SSM `/infrapilot/github-token`) (#36)
-- [ ] Step 7.4: Container on ECS, with CodeBuild building the sample image. **Paid while running (~$0.015/hour): ask first.** Team-only
-- [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
+- [x] Step 7.3 checked on AWS (2026-12-04): the chat read the sample repo, the button opened PR #1 there, its `ci` check passed; asking again returned the same PR
+- [x] Step 7.4: Container on ECS (#37). Approving a container plan with an ECS service creates the stack, CodeBuild builds the plan's Dockerfile around a team sample app (Node.js, Python or Go; never the user's code) and pushes it, then the service starts and the card links to the task's address. About 2¢/hour while it runs; deleted after 4 hours like every sandbox
+  - [x] AWS run (2026-12-04): Node.js and Python apps each deployed in ~6 minutes, answered on their public address, and were deleted in ~2.5 minutes
+  - [x] Found and fixed on the way: the generated security group rule description had an apostrophe, which EC2 refuses (every ECS plan failed to create); a crashing container left the service update waiting for hours (now cancelled after 25 minutes, with the task's stop reason shown)
+- [x] Step 7.5: EKS test window (#37, `eval/e2e/eks_window.py`). 2026-12-04, Auto Mode: stack in 12 minutes, the sample app answered, the HPA scaled it to 2 pods under load, everything deleted in 25 minutes (about $0.10)
+  - [x] Found and fixed: Auto Mode has no metrics-server, so the HPA had no CPU numbers; the generator now adds the add-on (checked live in the same window)
+  - [ ] Not yet tried live: the Cluster Autoscaler version (needs its Helm install in the script), and enough load to make Auto Mode add a second node
 - [x] Step 8: tear down from the chat ("delete my site") (#25, deployed 2026-11-30). AWS run: "nothing running", "still being created", "no" kept it, "yes" deleted it (stack gone, no lock left)
   - [x] The question names the kind of sandbox ("Delete your static site at …?") instead of the plan's long summary (#26, deployed and checked on AWS 2026-11-30)
 - [x] Feature 4.3: explain pasted failures from the log itself (#30). On 31 real failure logs, the right cause went from 0.46 to 0.95.

@@ -322,7 +322,7 @@ def _ecs_resources(language: str, port: int) -> list[str]:
             f"      GroupDescription: Lets anyone reach the app on port {port}", "      VpcId: !Ref Vpc",
             "      SecurityGroupIngress:", "        - IpProtocol: tcp", f"          FromPort: {port}",
             f"          ToPort: {port}", "          CidrIp: 0.0.0.0/0",
-            f"          Description: The app's port, from anywhere",
+            "          Description: The app port, from anywhere",
             "      SecurityGroupEgress:", "        - IpProtocol: tcp", "          FromPort: 443", "          ToPort: 443",
             "          CidrIp: 0.0.0.0/0",
             "          Description: HTTPS out (pulling the image from ECR, sending logs, calling APIs)"]

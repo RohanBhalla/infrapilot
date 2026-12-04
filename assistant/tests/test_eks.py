@@ -109,3 +109,16 @@ def test_every_linter_in_the_image_passes(autoscaler):
                                  json.dumps({"files": [f.model_dump() for f in plan.files]}).encode())
     body = json.loads(urllib.request.urlopen(req, timeout=60).read())
     assert all(v["status"] == "pass" for v in body["validations"]), body
+
+
+@pytest.mark.parametrize("autoscaler", ["karpenter", "cluster_autoscaler"])
+def test_both_kinds_install_metrics_server_so_the_hpa_has_cpu_numbers(autoscaler):
+    # Found in the EKS test window (2026-12-04): Auto Mode's HPA showed `cpu: <unknown>` without it.
+    import yaml as _yaml
+    from infrapilot_assistant.sandbox import _CfnLoader
+
+    plan = eks.generate({"autoscaler": autoscaler, "node_instance_type": "t3.medium", "max_nodes": 2})
+    assert any(f.path == "k8s/nodepool.yaml" for f in plan.files) == (autoscaler == "karpenter")
+    template = _yaml.load(plan.files[0].content, Loader=_CfnLoader)
+    addons = [r["Properties"]["AddonName"] for r in template["Resources"].values() if r["Type"] == "AWS::EKS::Addon"]
+    assert "metrics-server" in addons

@@ -173,3 +173,14 @@ def test_no_workflow_plans_pass_the_local_linters(ecs):
     plan = plan_for("go", True, ecs, ci_deploy=False)
     status = {v.tool: v.status for v in plan.validations}
     assert status["cfn-lint"] == "pass" and "actionlint" not in status and "version-pins" not in status
+
+
+@pytest.mark.parametrize("language", ["node", "python", "java", "go"])
+def test_security_group_rule_descriptions_use_only_characters_ec2_accepts(language):
+    # EC2 refuses the whole stack otherwise (found by the first sandbox deploy: "The app's port").
+    import re
+
+    plan = generate("containerize", {"language": language, "app_port": 3000, "deploy_to_ecs": "yes", "ci_deploy": "no"})
+    template = next(f.content for f in plan.files if f.path.endswith(".yaml"))
+    rules = re.findall(r"^ {10}Description: (.*)$", template, re.M)
+    assert rules and all(re.fullmatch(r"[a-zA-Z0-9. _\-:/()#,@\[\]+=&;{}!$*]{0,255}", d) for d in rules), rules

@@ -8,6 +8,11 @@
   create or change a role otherwise. It caps those roles at writing logs and using `ip-sbx-*`
   buckets, functions and ECR repositories.
 
+Container sandboxes (step 7.4) also need a small VPC and an ECS Fargate service. EC2 networking
+has no names to limit by, so, like CloudFront and API Gateway, it's any id except what's tagged
+`lifecycle=persistent`. ECS clusters, services and task definitions must be `ip-sbx-*`. The ECS
+service-linked role (once per account) is created here, so the service role never needs to.
+
 Both are free. Nothing here runs on its own; the request workflow (C12) uses them.
 """
 
@@ -86,6 +91,28 @@ class SandboxStack(Stack):
             iam.PolicyStatement(actions=["scheduler:*"],
                                 resources=[f"arn:{p}:scheduler:{r}:{a}:schedule/default/{sbx}"]),
             iam.PolicyStatement(actions=["ecr:*"], resources=[f"arn:{p}:ecr:{r}:{a}:repository/{sbx}"]),
+            # Container sandboxes (step 7.4): a VPC with public subnets, and an ECS Fargate service.
+            iam.PolicyStatement(
+                actions=["ec2:CreateVpc", "ec2:DeleteVpc", "ec2:ModifyVpcAttribute", "ec2:DescribeVpcs",
+                         "ec2:DescribeVpcAttribute", "ec2:CreateInternetGateway", "ec2:DeleteInternetGateway",
+                         "ec2:AttachInternetGateway", "ec2:DetachInternetGateway", "ec2:DescribeInternetGateways",
+                         "ec2:CreateRouteTable", "ec2:DeleteRouteTable", "ec2:DescribeRouteTables",
+                         "ec2:CreateRoute", "ec2:DeleteRoute", "ec2:ReplaceRoute", "ec2:AssociateRouteTable",
+                         "ec2:DisassociateRouteTable", "ec2:CreateSubnet", "ec2:DeleteSubnet",
+                         "ec2:ModifySubnetAttribute", "ec2:DescribeSubnets", "ec2:CreateSecurityGroup",
+                         "ec2:DeleteSecurityGroup", "ec2:DescribeSecurityGroups", "ec2:DescribeSecurityGroupRules",
+                         "ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress",
+                         "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress", "ec2:CreateTags",
+                         "ec2:DeleteTags", "ec2:DescribeAvailabilityZones", "ec2:DescribeAccountAttributes",
+                         "ec2:DescribeNetworkInterfaces"],
+                resources=["*"]),
+            iam.PolicyStatement(actions=["ecs:*"], resources=[
+                f"arn:{p}:ecs:{r}:{a}:cluster/{sbx}", f"arn:{p}:ecs:{r}:{a}:service/{sbx}/*",
+                f"arn:{p}:ecs:{r}:{a}:task-definition/{sbx}:*"]),
+            # These have no resource to limit by.
+            iam.PolicyStatement(actions=["ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition",
+                                         "ecs:DescribeTaskDefinition", "ecs:DescribeClusters", "ecs:DescribeServices",
+                                         "ecs:ListTaskDefinitions"], resources=["*"]),
             # Services without our names (CloudFront, API Gateway): any id, but see the deny below.
             iam.PolicyStatement(
                 actions=["cloudfront:*Distribution*", "cloudfront:*OriginAccessControl*",
@@ -104,6 +131,9 @@ class SandboxStack(Stack):
         policy = iam.ManagedPolicy(self, "CloudFormationPolicy", statements=statements,
                                    description="InfraPilot sandbox: what CloudFormation may do in an ip-sbx-* stack")
         self.service_role.add_managed_policy(policy)
+
+        iam.CfnServiceLinkedRole(self, "EcsServiceLinkedRole", aws_service_name="ecs.amazonaws.com",
+                                 description="Lets ECS manage the network interfaces of sandbox tasks")
 
         CfnOutput(self, "BoundaryArn", value=self.boundary.managed_policy_arn)
         CfnOutput(self, "CloudFormationRoleArn", value=self.service_role.role_arn)

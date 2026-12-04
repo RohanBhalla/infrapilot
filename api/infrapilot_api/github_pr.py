@@ -154,7 +154,7 @@ class PullRequestService:
                     "content": base64.b64encode(f.content.encode()).decode(),
                     **({"sha": current["sha"]} if current else {})})
             pr = gh.call("POST", f"/repos/{repo}/pulls", {
-                "title": f"InfraPilot: {plan.summary.splitlines()[0][:120]}", "head": branch, "base": base,
+                "title": "InfraPilot: " + plan.summary.splitlines()[0].replace("`", "")[:120], "head": branch, "base": base,
                 "body": _body(plan)})
         except GitHubError as exc:
             log.warning("pull request failed", extra={"status": exc.status, "error": str(exc)})

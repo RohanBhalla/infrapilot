@@ -205,3 +205,125 @@ def test_a_failed_teardown_keeps_the_sandbox_and_the_lock(ops):
     got = store.get(req.id)
     assert got.status == "failed" and "retried" in got.error
     assert store.table.get_item(Key={"id": f"ACTIVE#{req.user_id}"})["Item"]["request_id"] == req.id
+
+
+def test_a_container_bundle_saves_its_build_source_and_asks_the_workflow_to_build():
+    import io
+    import zipfile
+
+    from infrapilot_api.aws_deployer import source_key
+
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            return lambda **kw: self.calls.append((name, kw))
+
+    sfn, s3 = Recorder(), Recorder()
+    d = StepFunctionsDeployer("arn:deploy", "arn:teardown", "artifacts",
+                              {"stepfunctions": sfn, "s3": s3, "cloudformation": FakeCfn()})
+    req = new()
+    d.start(req, Bundle(request_id=req.id, stack_name=req.stack_name, template={}, app_port=3000,
+                        build_files={"Dockerfile": "FROM x\n", "server.js": "x"}))
+    saved = {kw["Key"]: kw["Body"] for _, kw in s3.calls}
+    with zipfile.ZipFile(io.BytesIO(saved[source_key(req.id)])) as z:
+        assert sorted(z.namelist()) == ["Dockerfile", "server.js"] and z.read("Dockerfile") == b"FROM x\n"
+        assert all(i.external_attr >> 16 == 0o644 for i in z.infolist())  # the app's user can read them
+    assert json.loads(sfn.calls[0][1]["input"])["build"] is True
+
+    d.start(new(), Bundle(request_id="b" * 10, stack_name="ip-sbx-" + "b" * 10, template={}))
+    assert json.loads(sfn.calls[1][1]["input"])["build"] is False
+
+
+def test_build_params_start_the_service_with_the_new_image_and_keep_the_other_parameters(ops):
+    h, _, _ = ops
+    repo = "1.dkr.ecr.us-east-1.amazonaws.com/ip-sbx-abcdefghij-repository-x1"
+    h._clients["cloudformation"] = FakeCfn({"sid": {"StackStatus": "CREATE_COMPLETE",
+        "Parameters": [{"ParameterKey": "ImageTag", "ParameterValue": ""},
+                       {"ParameterKey": "GitHubRepository", "ParameterValue": ""}],
+        "Outputs": [{"OutputKey": "RepositoryUri", "OutputValue": repo}]}})
+    out = h.handler({"action": "build_params", "request_id": "r", "stack": "sid"}, Ctx())
+    assert out == {"repo_uri": repo, "tag": "sandbox", "parameters": [
+        {"ParameterKey": "GitHubRepository", "UsePreviousValue": True},
+        {"ParameterKey": "ImageTag", "ParameterValue": "sandbox"}]}
+
+    h._clients["cloudformation"] = FakeCfn({"sid": {"StackStatus": "CREATE_COMPLETE", "Outputs": [
+        {"OutputKey": "RepositoryUri", "OutputValue": "1.dkr.ecr.us-east-1.amazonaws.com/team-repo"}]}})
+    with pytest.raises(ValueError, match="isn't a sandbox repository"):
+        h.handler({"action": "build_params", "request_id": "r", "stack": "sid"}, Ctx())
+
+
+def test_deployed_container_records_the_tasks_address(ops):
+    h, store, s3 = ops
+    req = deploying(store)
+    bundle = Bundle(request_id=req.id, stack_name=req.stack_name, template={}, app_port=3000,
+                    build_files={"Dockerfile": "FROM x\n"})
+    s3.put_object(Bucket="artifacts", Key=bundle_key(req.id), Body=bundle.model_dump_json())
+    h._clients["cloudformation"] = FakeCfn({"sid": {"StackStatus": "UPDATE_COMPLETE", "Outputs": [
+        {"OutputKey": "ClusterName", "OutputValue": "c"}, {"OutputKey": "ServiceName", "OutputValue": "s"}]}})
+
+    class Ecs:
+        def list_tasks(self, cluster, serviceName, desiredStatus):
+            assert (cluster, serviceName, desiredStatus) == ("c", "s", "RUNNING")
+            return {"taskArns": ["t1"]}
+
+        def describe_tasks(self, cluster, tasks):
+            return {"tasks": [{"attachments": [{"details": [{"name": "networkInterfaceId", "value": "eni-1"}]}]}]}
+
+    class Ec2:
+        def describe_network_interfaces(self, NetworkInterfaceIds):
+            assert NetworkInterfaceIds == ["eni-1"]
+            return {"NetworkInterfaces": [{"Association": {"PublicIp": "3.4.5.6"}}]}
+
+    h._clients.update({"ecs": Ecs(), "ec2": Ec2()})
+    h.handler({"action": "deployed", "request_id": req.id, "stack": "sid"}, Ctx())
+    got = store.get(req.id)
+    assert got.status == "deployed" and got.outputs["AppUrl"] == "http://3.4.5.6:3000"
+    assert list(got.outputs)[0] == "AppUrl"  # the link first
+
+
+def test_a_service_that_wont_start_is_cancelled_after_the_limit(ops):
+    h, _, _ = ops
+
+    class Cfn(FakeCfn):
+        cancelled = []
+
+        def cancel_update_stack(self, StackName):
+            self.cancelled.append(StackName)
+
+    cfn = Cfn({"sid": {"StackStatus": "UPDATE_IN_PROGRESS"}})
+    h._clients["cloudformation"] = cfn
+    recent = datetime.now(timezone.utc).isoformat()
+    assert h.handler({"action": "status", "stack": "sid", "since": recent}, Ctx()) == {"status": "UPDATE_IN_PROGRESS"}
+    assert cfn.cancelled == []
+    long_ago = "2026-01-01T00:00:00.000Z"
+    assert h.handler({"action": "status", "stack": "sid", "since": long_ago}, Ctx()) == {
+        "status": "UPDATE_ROLLBACK_IN_PROGRESS"}
+    assert cfn.cancelled == ["sid"]
+    # Without `since` (static sites, Lambda), a status check never cancels anything.
+    assert h.handler({"action": "status", "stack": "sid"}, Ctx()) == {"status": "UPDATE_IN_PROGRESS"}
+
+
+def test_a_failed_container_says_why_its_task_stopped(ops):
+    h, store, _ = ops
+    req = deploying(store)
+
+    class Cfn(FakeCfn):
+        def describe_stack_resource(self, StackName, LogicalResourceId):
+            return {"StackResourceDetail": {"PhysicalResourceId": "cluster-1"}}
+
+    class Ecs:
+        def list_tasks(self, cluster, desiredStatus):
+            return {"taskArns": ["a", "b"]}
+
+        def describe_tasks(self, cluster, tasks):
+            return {"tasks": [
+                {"stoppedAt": 1, "stoppedReason": "Essential container in task exited", "containers": [{"exitCode": 1}]},
+                {"stoppedAt": 2, "stoppedReason": "CannotPullContainerError: repo:none not found"}]}
+
+    h._clients.update({"cloudformation": Cfn({"sid": {"StackStatus": "UPDATE_ROLLBACK_COMPLETE"}}), "ecs": Ecs()})
+    h.handler({"action": "failed", "request_id": req.id, "stack": "sid"}, Ctx())
+    got = store.get(req.id)
+    assert got.status == "failed"
+    assert got.error.startswith("The container didn't stay up: Essential container in task exited (exit code 1)")
