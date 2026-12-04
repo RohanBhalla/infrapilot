@@ -91,7 +91,10 @@ scripts/sync_knowledge.sh
 ```
 
 It syncs `data_collection/data/kb_export/` to the docs bucket (adding, updating and deleting files)
-and waits for the Knowledge Base to embed the changes. Embedding the full corpus once costs about
+and waits for the Knowledge Base to embed the changes. It does a dry run first and stops if the
+sync would delete more than 20% of the files in the bucket, or if the local folder is empty, since
+that usually means a fetch failed partway. Check the folder, then rerun with `--force` if the
+deletes are intended (`MAX_DELETE_PCT=50` changes the limit). Embedding the full corpus once costs about
 $0.07 with Titan V2. To search it from `rag/` or `eval/`, set `INFRAPILOT_KB_ID` to the printed id
 and use `--backend kb`.
 
