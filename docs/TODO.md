@@ -36,7 +36,7 @@ Last updated: 2026-12-04
 
 ## Later: deploy plan (Features 4.2 and 4.3)
 
-- [x] Step 7.3: GitHub Actions target: "Open a pull request" under a workflow reply puts it in the team sample repo `RohanBhalla/infrapilot-sample-site` (fine-grained token in SSM `/infrapilot/github-token`) (#32)
+- [x] Step 7.3: GitHub Actions target: "Open a pull request" under a workflow reply puts it in the team sample repo `RohanBhalla/infrapilot-sample-site` (fine-grained token in SSM `/infrapilot/github-token`) (#36)
 - [ ] Step 7.4: Container on ECS, with CodeBuild building the sample image. **Paid while running (~$0.015/hour): ask first.** Team-only
 - [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
 - [x] Step 8: tear down from the chat ("delete my site") (#25, deployed 2026-11-30). AWS run: "nothing running", "still being created", "no" kept it, "yes" deleted it (stack gone, no lock left)
