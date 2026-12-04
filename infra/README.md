@@ -44,6 +44,15 @@ your shell history):
 ```bash
 read -s "KEY?OpenAI key: " && aws ssm put-parameter --region us-east-1 \
   --name /infrapilot/openai-api-key --type SecureString --value "$KEY" && unset KEY
+```
+
+The "Open a pull request" button puts generated GitHub Actions workflows into the team sample repo
+(`GITHUB_SAMPLE_REPO` in `chat_stack.py`). It needs a fine-grained GitHub token for that repo only,
+with Contents, Pull requests and Workflows set to read and write, stored the same way:
+
+```bash
+read -s "TOKEN?GitHub token: " && aws ssm put-parameter --region us-east-1 \
+  --name /infrapilot/github-token --type SecureString --value "$TOKEN" && unset TOKEN
 ``` Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
 deploys with:
 

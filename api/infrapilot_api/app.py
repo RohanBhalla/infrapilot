@@ -15,6 +15,7 @@ from fastapi.responses import RedirectResponse
 from .artifacts import InMemoryPlanStore, InMemorySiteUploads
 from .deploy_requests import DeployRequest, InMemoryRequestStore
 from .deploys import DeployRequestIn, DeployService, DryRunDeployer, Logs, RejectIn, UploadLink
+from .github_pr import GitHub, PullRequestIn, PullRequestOut, PullRequestService, configured_repo
 from .site_zip import MAX_ZIP_BYTES
 from .schemas import MessageIn, MessageOut, Session, SessionCreated
 from .service import ChatError, ChatService, build_answers, build_assistant
@@ -37,6 +38,10 @@ def create_app(service=None, store: SessionStore | None = None, assistant=None) 
     uploads = InMemorySiteUploads()
     deploys = DeployService(InMemoryRequestStore(), plans, DryRunDeployer(), uploads=uploads)
     chat.deploys = deploys  # "delete my site" in the chat
+    # Pull requests only when a token and the sample repo are set (GITHUB_TOKEN, GITHUB_SAMPLE_REPO).
+    token = os.environ.get("GITHUB_TOKEN")
+    pulls = PullRequestService(plans, configured_repo(os.environ.get("GITHUB_SAMPLE_REPO")),
+                               (lambda: GitHub(token)) if token else None)
 
     def call(fn, *args):  # also used for DeployService, whose errors are ChatErrors too
         try:
@@ -113,5 +118,9 @@ def create_app(service=None, store: SessionStore | None = None, assistant=None) 
     @app.get("/requests/{request_id}/logs")
     def request_logs(request_id: str, next: str | None = Query(None, max_length=200)) -> Logs:
         return call(deploys.logs, request_id, next)
+
+    @app.post("/pull-requests", status_code=201)
+    def open_pull_request(body: PullRequestIn) -> PullRequestOut:
+        return call(pulls.open, body.session_id, body.message_id)
 
     return app

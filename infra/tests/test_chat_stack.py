@@ -50,6 +50,7 @@ def test_lambda_can_read_only_the_key_and_search_only_the_kb(built):
                  for s in statements}
     assert by_action["bedrock:Retrieve"] == KB_ARN
     assert "parameter/infrapilot/openai-api-key" in str(by_action["ssm:GetParameter"])
+    assert "parameter/infrapilot/github-token" in str(by_action["ssm:GetParameter"])
     assert not any("OPENAI_API_KEY" in str(f) for f in t.find_resources("AWS::Lambda::Function").values())
 
 
@@ -71,6 +72,7 @@ def test_session_routes_need_cognito_and_health_does_not(built):
         "POST /requests/{request_id}/upload/check": "JWT",
         "POST /requests/{request_id}/teardown": "JWT",
         "GET /requests/{request_id}/logs": "JWT",
+        "POST /pull-requests": "JWT",
     }
 
 

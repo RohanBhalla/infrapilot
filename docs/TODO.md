@@ -4,7 +4,7 @@ What's left to build, in the order we plan to do it. Update this file in the sam
 work: tick the box and add the PR number. Details for each item are in the
 [development plan](DEVELOPMENT_PLAN.md) and the [decisions](decisions/).
 
-Last updated: 2026-12-01
+Last updated: 2026-12-04
 
 ## Now: users' own sites ([decision 006](decisions/006-user-code.md))
 
@@ -36,7 +36,7 @@ Last updated: 2026-12-01
 
 ## Later: deploy plan (Features 4.2 and 4.3)
 
-- [ ] Step 7.3: GitHub Actions target, commit or PR to a team sample repo (GitHub token in SSM)
+- [x] Step 7.3: GitHub Actions target: "Open a pull request" under a workflow reply puts it in the team sample repo `RohanBhalla/infrapilot-sample-site` (fine-grained token in SSM `/infrapilot/github-token`) (#36)
 - [ ] Step 7.4: Container on ECS, with CodeBuild building the sample image. **Paid while running (~$0.015/hour): ask first.** Team-only
 - [ ] Step 7.5: EKS, after its generator exists; scheduled test windows only. **Paid: ask first.** Team-only
 - [x] Step 8: tear down from the chat ("delete my site") (#25, deployed 2026-11-30). AWS run: "nothing running", "still being created", "no" kept it, "yes" deleted it (stack gone, no lock left)

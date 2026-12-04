@@ -12,7 +12,7 @@ import {
   sendMessage,
 } from "./api";
 import type { ChatMessage, DeployRequest, GeneratedFile, MessageReply, Plan } from "./api";
-import { DeployPanel, History, hasTemplate } from "./deploy";
+import { DeployPanel, History, PullRequestPanel, hasTemplate, hasWorkflow } from "./deploy";
 
 const SESSION_KEY = "infrapilot.sessionId";
 
@@ -405,6 +405,9 @@ export default function App() {
                     onChange={upsertRequest}
                     onFeedback={redoPlan}
                   />
+                )}
+                {sessionId && message.role === "assistant" && hasWorkflow(message) && (
+                  <PullRequestPanel sessionId={sessionId} message={message} />
                 )}
               </ChatBubble>
             ))

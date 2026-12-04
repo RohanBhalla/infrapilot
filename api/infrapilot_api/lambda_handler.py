@@ -7,7 +7,8 @@ Environment: SESSIONS_TABLE, OPENAI_KEY_PARAM (SSM SecureString name), INFRAPILO
 INFRAPILOT_KB_ID, INFRAPILOT_DATA_DIR (bundled versions.json), ARTIFACTS_BUCKET (saved plans),
 INFRAPILOT_VALIDATOR_FUNCTION (the Lambda that runs the linters on generated files),
 REQUESTS_TABLE (deploy requests), SANDBOX_BOUNDARY_ARN (InfraPilotSandbox's permissions boundary),
-DEPLOY_STATE_MACHINE and TEARDOWN_STATE_MACHINE (the sandbox workflows).
+DEPLOY_STATE_MACHINE and TEARDOWN_STATE_MACHINE (the sandbox workflows), GITHUB_TOKEN_PARAM (SSM
+SecureString name) and GITHUB_SAMPLE_REPO (the repo workflows are opened in as pull requests).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from .aws_deployer import StepFunctionsDeployer
 from .deploy_requests import DynamoRequestStore
 from .deploys import DeployRequestIn, DeployService, RejectIn
 from .dynamo import DynamoSessionStore
+from .github_pr import GitHub, PullRequestIn, PullRequestService, configured_repo
 from .schemas import MessageIn
 from .service import ChatError, ChatService, Unauthorized, Unavailable, build_answers, build_assistant
 
@@ -65,6 +67,10 @@ deploys = DeployService(DynamoRequestStore(os.environ["REQUESTS_TABLE"]), plans,
                         os.environ.get("SANDBOX_BOUNDARY_ARN", ""), S3SiteUploads(bucket) if bucket else None) \
     if os.environ.get("REQUESTS_TABLE") else None
 chat.deploys = deploys  # "delete my site" in the chat
+pulls = PullRequestService(
+    plans, configured_repo(os.environ.get("GITHUB_SAMPLE_REPO")),
+    (lambda: GitHub(parameters.get_parameter(os.environ["GITHUB_TOKEN_PARAM"], decrypt=True)))
+    if os.environ.get("GITHUB_TOKEN_PARAM") else None)
 
 
 def _deploys() -> DeployService:
@@ -164,6 +170,12 @@ def teardown_request(request_id: str):
 def request_logs(request_id: str):
     after = app.current_event.get_query_string_value("next")
     return _json(200, _deploys().logs(_user(), request_id, after[:200] if after else None))
+
+
+@app.post("/pull-requests")
+def open_pull_request():
+    body = PullRequestIn.model_validate_json(app.current_event.body or "")
+    return _json(201, pulls.open(_user(), body.session_id, body.message_id))
 
 
 @logger.inject_lambda_context(clear_state=True)
