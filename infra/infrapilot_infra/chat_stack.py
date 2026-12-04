@@ -42,6 +42,9 @@ from .sandbox_stack import boundary_arn
 REPO = Path(__file__).resolve().parents[2]
 LOCAL_DEV = "http://localhost:5173"  # Vite dev server; Cognito allows plain http only for localhost
 OPENAI_KEY_PARAM = "/infrapilot/openai-api-key"  # SecureString, created by hand (see infra/README.md)
+# Fine-grained token that can write only to the sample repo (SecureString, created by hand).
+GITHUB_TOKEN_PARAM = "/infrapilot/github-token"
+GITHUB_SAMPLE_REPO = "RohanBhalla/infrapilot-sample-site"  # generated workflows are opened here as PRs
 
 
 class ChatStack(Stack):
@@ -191,6 +194,8 @@ class ChatStack(Stack):
                 "SANDBOX_BOUNDARY_ARN": boundary_arn(self),
                 "DEPLOY_STATE_MACHINE": workflow.deploy.state_machine_arn,
                 "TEARDOWN_STATE_MACHINE": workflow.teardown.state_machine_arn,
+                "GITHUB_TOKEN_PARAM": GITHUB_TOKEN_PARAM,
+                "GITHUB_SAMPLE_REPO": GITHUB_SAMPLE_REPO,
                 "POWERTOOLS_SERVICE_NAME": "infrapilot-chat",
             },
             log_group=logs.LogGroup(self, "ChatLogs", retention=logs.RetentionDays.TWO_WEEKS,
@@ -215,8 +220,8 @@ class ChatStack(Stack):
         validator.grant_invoke(chat_fn)
         chat_fn.add_to_role_policy(iam.PolicyStatement(
             actions=["ssm:GetParameter"],
-            resources=[self.format_arn(service="ssm", resource="parameter",
-                                       resource_name=OPENAI_KEY_PARAM.lstrip("/"))]))
+            resources=[self.format_arn(service="ssm", resource="parameter", resource_name=name.lstrip("/"))
+                       for name in (OPENAI_KEY_PARAM, GITHUB_TOKEN_PARAM)]))
         chat_fn.add_to_role_policy(iam.PolicyStatement(actions=["bedrock:Retrieve"],
                                                        resources=[knowledge_base_arn]))
 
@@ -250,7 +255,8 @@ class ChatStack(Stack):
                              ("/requests/{request_id}/upload", apigw.HttpMethod.POST),
                              ("/requests/{request_id}/upload/check", apigw.HttpMethod.POST),
                              ("/requests/{request_id}/teardown", apigw.HttpMethod.POST),
-                             ("/requests/{request_id}/logs", apigw.HttpMethod.GET)]:
+                             ("/requests/{request_id}/logs", apigw.HttpMethod.GET),
+                             ("/pull-requests", apigw.HttpMethod.POST)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
 
         # The frontend reads these at startup, so nobody copies IDs into a .env file to deploy.
