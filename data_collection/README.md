@@ -2,7 +2,8 @@
 
 Collects the documentation corpus for InfraPilot's RAG pipeline and the tool version
 registry. This is Phase 1, Feature 1.1 of [the development plan](../docs/DEVELOPMENT_PLAN.md).
-It runs locally first; the same stages move to Lambda + Step Functions in Phase 2.
+It runs locally first; the source-scoped AWS implementation is available through the
+`InfraPilotKnowledge` CDK stack.
 
 ```
 sources (sheet + additions) ─► fetch ─► data/raw/            immutable snapshots, one JSON per page
@@ -45,6 +46,43 @@ Useful filters for `fetch`: `--source 1,2,37`, `--category "GitHub Actions"`,
 
 Embeddings are cached by chunk content hash, so re-runs only embed changed chunks. See
 [the embedding decision](../docs/decisions/001-embedding-model.md) for why Titan V2.
+
+## Source-scoped Lambda ingestion
+
+The AWS path processes one enabled source per Lambda invocation:
+
+```text
+Step Functions Map (max concurrency 4)
+  -> source Lambda: fetch -> normalize -> clean -> chunk -> incremental S3 export
+  -> finalizer Lambda: start one Bedrock ingestion job
+```
+
+The Lambda uses `/tmp` only as scratch space. Raw snapshots are stored under `raw/<source_id>/`,
+per-source chunk manifests under `manifests/sources/<source_id>.json`, and Bedrock files under
+`kb_export/`. A source is marked successful only after its changed files and manifest are written.
+Failures retain the previous manifest and are safe to retry. A failed source does not block the
+others or the finalizer; the execution is marked failed afterwards.
+
+Outdated chunks of a page that was re-chunked are always deleted. Chunks of a missing page are deleted
+only after a complete fetch, and chunks of a page that came back near-empty or could not be processed
+are kept. Kept chunks stay in the manifest so that a later run can still remove them.
+
+Deploy the infrastructure, then start the state machine using its CloudFormation output:
+
+```bash
+cd infra
+npx aws-cdk@2 deploy InfraPilotKnowledge
+STATE_MACHINE=$(aws cloudformation describe-stacks \
+  --stack-name InfraPilotKnowledge \
+  --query "Stacks[0].Outputs[?OutputKey=='IngestionStateMachineArn'].OutputValue" \
+  --output text)
+aws stepfunctions start-execution --state-machine-arn "$STATE_MACHINE" --input '{}'
+```
+
+The source Lambda intentionally performs source-local processing. Corpus-wide deduplication remains
+in the local `process-incremental` command; if cross-source deduplication is required in AWS, add a
+global finalization stage after the Map before treating the cloud pipeline as equivalent to the
+local corpus pipeline.
 
 ## Sources
 

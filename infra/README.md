@@ -8,7 +8,7 @@ removed with another. Nothing is created by hand in the console.
 | Stack | What it creates |
 |---|---|
 | `InfraPilotChat` | The chat app: S3 + CloudFront website, Cognito login, API Gateway HTTP API with a Cognito JWT authorizer, the chat Lambda (`api/infrapilot_api/lambda_handler.py`: the assistant, searching `InfraPilotKnowledge`), the DynamoDB session table, the validator Lambda (container image with actionlint, hadolint, cfn-lint and checkov, for generated files) the artifacts bucket (generated plans, deleted after 30 days; users' site zips, uploaded by the browser with a presigned POST and deleted after a day), the `requests` table (deploy requests and history) and the sandbox deploy and teardown workflows (Step Functions plus a small ops Lambda, `deploy_workflow.py`, and a CodeBuild project that builds container sandboxes' images) and the janitor (a Lambda run every hour by an EventBridge rule that tears down sandboxes past their 4 hours) |
-| `InfraPilotKnowledge` | Document search: S3 docs bucket, S3 Vectors index, Bedrock Knowledge Base (Titan Text Embeddings V2, no re-chunking: it uses the chunks from `data_collection`) |
+| `InfraPilotKnowledge` | Document search plus source-scoped ingestion: S3 docs bucket, S3 Vectors index, Bedrock Knowledge Base, source Lambda, retained pipeline-state tables, and a Step Functions Map (Titan Text Embeddings V2, no re-chunking) |
 | `InfraPilotSandbox` | Limits for sandbox deploys ([decision 004](../docs/decisions/004-sandbox-deploys.md)): the CloudFormation service role that every `ip-sbx-*` stack runs as (allowed resource types only, `ip-sbx-*` names, never resources tagged `lifecycle=persistent`) and the permissions boundary every role in a sandbox must carry. Free; nothing runs on its own. The role and boundary have fixed names (`InfraPilotSandboxCloudFormation`, `InfraPilotSandboxBoundary`) so `InfraPilotChat` can refer to them |
 
 All resources are tagged `project=infrapilot`. The stack is pay-per-use and costs close to $0
@@ -81,6 +81,36 @@ For local frontend development against the deployed API, copy the outputs into
 `frontend/.env.development.local` (see `frontend/.env.example`; not `.env.local`, which Vite also
 reads when building for deploy). `http://localhost:5173` is already allowed
 for Cognito sign-in and CORS.
+
+The knowledge stack also creates an EventBridge Scheduler job. By default it starts the state machine
+on the first day of every month at 7:00 AM Eastern (`cron(0 7 1 * ? *)`). The schedule starts the state machine—not
+the source Lambda directly—so the Map can process up to four sources concurrently and the Bedrock
+finalizer runs after every source has been attempted. A failed source keeps its previously published
+content and does not block the others; the refresh starts with the sources that succeeded, then the
+execution ends as `FAILED` (`SourcesFailed`) so the failure is visible. Each Lambda has a 14-minute timeout and
+writes source state to the `PipelineState` table.
+
+To change the schedule without editing Python, pass CDK context values during deployment:
+
+```bash
+npx aws-cdk@2 deploy InfraPilotKnowledge \
+  -c ingestionSchedule='cron(0 7 ? * MON-FRI *)' \
+  -c ingestionScheduleTimezone='America/New_York'
+```
+
+Useful options are:
+
+| Use case | Scheduler expression |
+|---|---|
+| Monthly full documentation refresh | `cron(0 7 1 * ? *)` |
+| Daily refresh | `cron(0 7 ? * * *)` |
+| Weekdays only | `cron(0 7 ? * MON-FRI *)` |
+| Twice daily | `cron(0 7,19 ? * * *)` |
+| Every six hours | `rate(6 hours)` |
+
+Monthly is appropriate when upstream documentation changes slowly. Use daily or weekly overrides
+for release and version sources that need fresher updates. Avoid overlapping runs if a previous
+execution can take longer than the schedule interval.
 
 ## Load the documents into the Knowledge Base
 
