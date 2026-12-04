@@ -8,6 +8,11 @@ deploy safely:
 - the one bucket our generators name themselves (the Lambda upload bucket) is renamed into the
   `ip-sbx-` prefix, so every bucket, function, role and log group starts with the stack name;
 - every resource type must be on the allowlist, which matches the service role's permissions.
+
+A container plan with an ECS service also gets a build (step 7.4): the plan's Dockerfile and
+.dockerignore around one of the team's sample apps (`samples.py`), never the user's code. Two
+lines of the Dockerfile change for that: the start command runs the sample, and `PORT` tells it
+the port the plan exposes.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import re
 import yaml
 from pydantic import BaseModel, Field
 
+from . import samples
 from .generators import lambda_function
 from .plan import Plan
 
@@ -30,7 +36,18 @@ RESOURCE_TYPES = {
     "AWS::ApiGatewayV2::Api",
     "AWS::CloudFront::Distribution",
     "AWS::CloudFront::OriginAccessControl",
+    "AWS::EC2::InternetGateway",
+    "AWS::EC2::Route",
+    "AWS::EC2::RouteTable",
+    "AWS::EC2::SecurityGroup",
+    "AWS::EC2::Subnet",
+    "AWS::EC2::SubnetRouteTableAssociation",
+    "AWS::EC2::VPC",
+    "AWS::EC2::VPCGatewayAttachment",
     "AWS::ECR::Repository",
+    "AWS::ECS::Cluster",
+    "AWS::ECS::Service",
+    "AWS::ECS::TaskDefinition",
     "AWS::IAM::Role",
     "AWS::Lambda::Function",
     "AWS::Lambda::Permission",
@@ -69,6 +86,10 @@ class Bundle(BaseModel):
     # The user's own site (decision 006): a checked zip in the artifacts bucket, copied to the
     # `upload_to` bucket instead of `uploads`.
     site_zip: str | None = None
+    # A container plan with an ECS service: the image's build context (path -> text), built by
+    # CodeBuild and pushed to the stack's repository before the service is started.
+    build_files: dict[str, str] = Field(default_factory=dict)
+    app_port: int | None = None
 
     def template_body(self) -> str:
         return json.dumps(self.template, separators=(",", ":"))
@@ -120,6 +141,32 @@ def _rename_upload_bucket(node, name: str):
             _rename_upload_bucket(value, name)
 
 
+EXPOSE = re.compile(r"^EXPOSE (\d+)$", re.M)
+START = re.compile(r"^(CMD|ENTRYPOINT) .*$", re.M)
+
+
+def _container_build(plan: Plan) -> tuple[dict[str, str], int]:
+    """The build context for a container sandbox: the plan's Dockerfile around a sample app."""
+    language = plan.params.get("language")
+    if language not in samples.APPS:
+        raise NotDeployable("The sandbox builds Node.js, Python and Go containers. A Java build takes too long "
+                            "for a sandbox, so try this one in your own account with the setup steps.")
+    files = {f.path: f.content for f in plan.files}
+    dockerfile = files.get("Dockerfile", "")
+    port, starts = EXPOSE.search(dockerfile), list(START.finditer(dockerfile))
+    if not port or not starts:
+        raise NotDeployable("The Dockerfile has no port or start command, so the sandbox can't run it.")
+    last = starts[-1]
+    start = last.group(0) if language not in samples.START else f"CMD {samples.START[language]}"
+    dockerfile = (dockerfile[:last.start()]
+                  + f"# Sandbox only: run InfraPilot's sample app on the plan's port.\nENV PORT={port.group(1)}\n"
+                  + start + dockerfile[last.end():])
+    build = {**samples.APPS[language], "Dockerfile": dockerfile}
+    if ".dockerignore" in files:
+        build[".dockerignore"] = files[".dockerignore"]
+    return build, int(port.group(1))
+
+
 def prepare(plan: Plan, request_id: str, boundary_arn: str) -> Bundle:
     """The sandbox bundle for a plan, or NotDeployable with the reason."""
     name = stack_name(request_id)
@@ -147,6 +194,8 @@ def prepare(plan: Plan, request_id: str, boundary_arn: str) -> Bundle:
     if plan.intent == "deploy_static_site":
         bundle.uploads = {"index.html": SAMPLE_PAGE}
         bundle.upload_to = "BucketName"
+    if any(r.get("Type") == "AWS::ECS::Service" for r in resources.values()):
+        bundle.build_files, bundle.app_port = _container_build(plan)
     if len(bundle.template_body().encode()) > MAX_TEMPLATE_BYTES:
         raise NotDeployable("This template is too large for a sandbox deploy.")
     return bundle

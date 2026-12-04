@@ -24,6 +24,11 @@ export function hasTemplate(message: ChatMessage): boolean {
   );
 }
 
+/** A container plan with an ECS service: the sandbox builds an image and runs a Fargate task. */
+function runsContainer(message: ChatMessage): boolean {
+  return (message.files ?? []).some((f) => f.content.includes("AWS::ECS::Service"));
+}
+
 /** A GitHub Actions workflow can be opened as a pull request in the team sample repo. */
 export function hasWorkflow(message: ChatMessage): boolean {
   const files = message.files ?? [];
@@ -384,7 +389,11 @@ export function DeployPanel({ sessionId, message: reply, plan, request, onChange
           <button className="auth-button" type="button" disabled={busy} onClick={() => void start()}>
             {busy ? "Checking the plan…" : request ? "Deploy again in a sandbox" : "Try it in a sandbox"}
           </button>
-          <span className="deploy-muted">Free test deploy, deleted after 4 hours</span>
+          <span className="deploy-muted">
+            {runsContainer(reply)
+              ? "Test deploy on ECS: about 2¢ an hour while it runs, deleted after 4 hours"
+              : "Free test deploy, deleted after 4 hours"}
+          </span>
         </div>
       )}
       {refusal && <p className="deploy-inline-error">{refusal}</p>}

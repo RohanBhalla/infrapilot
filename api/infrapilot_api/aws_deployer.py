@@ -12,8 +12,10 @@ and where the ops Lambda finds the files to upload). The live log is the stack's
 
 from __future__ import annotations
 
+import io
 import json
 import time
+import zipfile
 
 from infrapilot_assistant.sandbox import Bundle
 
@@ -23,6 +25,22 @@ from .deploys import Logs, StackEvent
 
 def bundle_key(request_id: str) -> str:
     return f"requests/{request_id}/bundle.json"
+
+
+def source_key(request_id: str) -> str:
+    """A container sandbox's build context (step 7.4); CodeBuild reads it from here."""
+    return f"requests/{request_id}/source.zip"
+
+
+def source_zip(files: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for path, content in sorted(files.items()):
+            info = zipfile.ZipInfo(path, date_time=(2026, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16  # readable by the image's non-root user (no mode means 000)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, content)
+    return buf.getvalue()
 
 
 class StepFunctionsDeployer:
@@ -37,8 +55,12 @@ class StepFunctionsDeployer:
     def start(self, req: DeployRequest, bundle: Bundle) -> None:
         self.s3.put_object(Bucket=self.bucket, Key=bundle_key(req.id), Body=bundle.model_dump_json().encode(),
                            ContentType="application/json")
+        if bundle.build_files:
+            self.s3.put_object(Bucket=self.bucket, Key=source_key(req.id), Body=source_zip(bundle.build_files),
+                               ContentType="application/zip")
         self.sfn.start_execution(stateMachineArn=self.deploy_machine, name=req.id, input=json.dumps({
             "request_id": req.id,
+            "build": bool(bundle.build_files),
             "stack_name": bundle.stack_name,
             "template_body": bundle.template_body(),
             "parameters": [{"ParameterKey": k, "ParameterValue": v} for k, v in bundle.parameters.items()],
