@@ -64,6 +64,8 @@ Rules:
 1. Pick the intent of the latest message, using the conversation and state for context.
 2. If there is a current task and the message answers the assistant's question or adds or changes \
 details of that task, keep the task's intent.
+When a proposed task is awaiting confirmation, interpret confirmation replies and its details \
+against that proposed task rather than the previous task.
 3. Questions about how something works or how to do something are qa, even when they are about \
 deploying. Use a task intent only when the user asks InfraPilot to create, set up, generate, write \
 or deploy something for them.
@@ -90,10 +92,12 @@ def _context(state: DialogState, history) -> str:
     if history:
         convo = "\n".join(f"{m.role}: {m.content[:600]}" for m in history[-HISTORY_TURNS:])
         parts.append(f"<conversation>\n{convo}\n</conversation>")
-    if state.intent:
+    if state.intent or state.pending_intent:
         parts.append(f"<state>current task: {state.intent}; known details: {json.dumps(state.params)}; "
                      f"assistant last asked about: {', '.join(state.asked) or 'nothing'}; "
-                     f"waiting for the user to confirm the task: {state.awaiting_confirmation}</state>")
+                     f"waiting for the user to confirm the task: {state.awaiting_confirmation}; "
+                     f"proposed task: {state.pending_intent}; "
+                     f"proposed details: {json.dumps(state.pending_params)}</state>")
     return "\n\n".join(parts)
 
 

@@ -46,9 +46,12 @@ def test_lambda_can_read_only_the_key_and_search_only_the_kb(built):
     _, t = built
     statements = [s for p in t.find_resources("AWS::IAM::Policy").values()
                   for s in p["Properties"]["PolicyDocument"]["Statement"]]
-    by_action = {s["Action"] if isinstance(s["Action"], str) else tuple(s["Action"]): s["Resource"]
-                 for s in statements}
-    assert by_action["bedrock:Retrieve"] == KB_ARN
+    # The API and worker have separate policies; collect every grant for each action.
+    by_action = {}
+    for s in statements:
+        for action in [s["Action"]] if isinstance(s["Action"], str) else s["Action"]:
+            by_action.setdefault(action, []).append(s["Resource"])
+    assert by_action["bedrock:Retrieve"] == [KB_ARN]
     assert "parameter/infrapilot/openai-api-key" in str(by_action["ssm:GetParameter"])
     assert "parameter/infrapilot/github-token" in str(by_action["ssm:GetParameter"])
     assert not any("OPENAI_API_KEY" in str(f) for f in t.find_resources("AWS::Lambda::Function").values())
@@ -63,6 +66,7 @@ def test_session_routes_need_cognito_and_health_does_not(built):
         "POST /sessions": "JWT",
         "GET /sessions/{session_id}": "JWT",
         "POST /sessions/{session_id}/messages": "JWT",
+        "GET /sessions/{session_id}/jobs/{job_id}": "JWT",
         "POST /requests": "JWT",
         "GET /requests": "JWT",
         "GET /requests/{request_id}": "JWT",
@@ -151,14 +155,14 @@ def test_artifacts_bucket_is_private_and_expires_plans(built):
     statements = [s for p in t.find_resources("AWS::IAM::Policy").values()
                   for s in p["Properties"]["PolicyDocument"]["Statement"]]
     put = [s for s in statements if "s3:PutObject" in str(s["Action"]) and "Artifacts" in str(s["Resource"])]
-    assert put and all(any(f"/{prefix}/*" in str(s["Resource"]) for prefix in ("plans", "requests", "uploads"))
+    assert put and all(any(f"/{prefix}/*" in str(s["Resource"]) for prefix in ("plans", "requests", "uploads", "message-jobs"))
                        for s in put)
 
 
 def test_every_lambda_has_a_description(built):
     _, t = built
     functions = t.find_resources("AWS::Lambda::Function")
-    assert len(functions) == 6  # chat, validator, sandbox ops, janitor, auto-delete helper, website upload helper
+    assert len(functions) == 7  # API, worker, validator, sandbox ops, janitor and the two CDK helpers
     assert all(f["Properties"].get("Description", "").startswith("InfraPilot") for f in functions.values())
 
 

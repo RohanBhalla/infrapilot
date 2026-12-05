@@ -11,6 +11,8 @@ class DialogState(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     asked: list[str] = Field(default_factory=list)       # slots asked about in the last turn
     awaiting_confirmation: bool = False
+    pending_intent: str | None = None  # uncertain task; keep the current task until confirmed
+    pending_params: dict[str, Any] = Field(default_factory=dict)
     confirmed: bool = False
     defaults_shown: bool = False
     status: Literal["idle", "collecting", "ready", "cancelled"] = "idle"

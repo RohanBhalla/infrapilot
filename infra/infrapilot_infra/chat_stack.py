@@ -163,49 +163,64 @@ class ChatStack(Stack):
                     targets=[targets.LambdaFunction(validator, event=events.RuleTargetInput.from_object(
                         {"warm": True}), retry_attempts=0)])
 
-        # One function for all routes: fewer cold starts than one per route. ARM is ~20% cheaper,
-        # and 512 MB is plenty since it mostly waits on OpenAI. 29 s fits API Gateway's 30 s limit.
-        code = chat_code()  # the chat Lambda and the sandbox ops Lambda share one bundle
+        # API requests stay short; a separate worker handles classification, RAG and validation.
+        code = chat_code()  # API, chat worker and sandbox ops share one bundle
         workflow = DeployWorkflow(self, "Sandbox", code=code, requests=requests, artifacts=artifacts)
 
+        chat_environment = {
+            "SESSIONS_TABLE": sessions.table_name,
+            "OPENAI_KEY_PARAM": OPENAI_KEY_PARAM,
+            "INFRAPILOT_BACKEND": "kb",
+            "INFRAPILOT_KB_ID": knowledge_base_id,
+            "INFRAPILOT_DATA_DIR": "/var/task/data",
+            "INFRAPILOT_ANSWER_MODEL": "gpt-5.4-mini",
+            "INFRAPILOT_RERANK_MODEL": "none",  # reranking costs per query; off (decision 003)
+            # Keep individual model calls bounded; the background worker may retry once.
+            "INFRAPILOT_LLM_TIMEOUT": "12",
+            "INFRAPILOT_LLM_RETRIES": "1",
+            "ARTIFACTS_BUCKET": artifacts.bucket_name,
+            "INFRAPILOT_VALIDATOR_FUNCTION": validator.function_name,
+            "REQUESTS_TABLE": requests.table_name,
+            "SANDBOX_BOUNDARY_ARN": boundary_arn(self),
+            "DEPLOY_STATE_MACHINE": workflow.deploy.state_machine_arn,
+            "TEARDOWN_STATE_MACHINE": workflow.teardown.state_machine_arn,
+            "GITHUB_TOKEN_PARAM": GITHUB_TOKEN_PARAM,
+            "GITHUB_SAMPLE_REPO": GITHUB_SAMPLE_REPO,
+            "POWERTOOLS_SERVICE_NAME": "infrapilot-chat",
+        }
         chat_fn = lambda_.Function(
             self, "ChatFunction",
-            description="InfraPilot chat API: sessions, intent classification, cited answers from the "
-                        "Knowledge Base, and generated files (checked by the validator, saved to S3).",
+            description="InfraPilot chat API: sessions, background message jobs, deploy requests and history.",
             runtime=lambda_.Runtime.PYTHON_3_12,
             architecture=lambda_.Architecture.ARM_64,
             handler="infrapilot_api.lambda_handler.lambda_handler",
             code=code,
             memory_size=512,
             timeout=Duration.seconds(29),
-            environment={
-                "SESSIONS_TABLE": sessions.table_name,
-                "OPENAI_KEY_PARAM": OPENAI_KEY_PARAM,
-                "INFRAPILOT_BACKEND": "kb",
-                "INFRAPILOT_KB_ID": knowledge_base_id,
-                "INFRAPILOT_DATA_DIR": "/var/task/data",
-                "INFRAPILOT_ANSWER_MODEL": "gpt-5.4-mini",
-                "INFRAPILOT_RERANK_MODEL": "none",  # reranking costs per query; off (decision 003)
-                # OpenAI sometimes stalls ~20 s then errors: cut it off at 12 s and retry once.
-                "INFRAPILOT_LLM_TIMEOUT": "12",
-                "INFRAPILOT_LLM_RETRIES": "1",
-                "ARTIFACTS_BUCKET": artifacts.bucket_name,
-                "INFRAPILOT_VALIDATOR_FUNCTION": validator.function_name,
-                "REQUESTS_TABLE": requests.table_name,
-                "SANDBOX_BOUNDARY_ARN": boundary_arn(self),
-                "DEPLOY_STATE_MACHINE": workflow.deploy.state_machine_arn,
-                "TEARDOWN_STATE_MACHINE": workflow.teardown.state_machine_arn,
-                "GITHUB_TOKEN_PARAM": GITHUB_TOKEN_PARAM,
-                "GITHUB_SAMPLE_REPO": GITHUB_SAMPLE_REPO,
-                "POWERTOOLS_SERVICE_NAME": "infrapilot-chat",
-            },
+            environment=chat_environment,
             log_group=logs.LogGroup(self, "ChatLogs", retention=logs.RetentionDays.TWO_WEEKS,
                                     removal_policy=RemovalPolicy.DESTROY),
         )
+        worker = lambda_.Function(
+            self, "ChatWorker",
+            description="InfraPilot background chat: intent, cited answers and validated generated files.",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="infrapilot_api.message_jobs.handler",
+            code=code,
+            memory_size=512,
+            timeout=Duration.minutes(3),
+            environment=chat_environment,
+            log_group=logs.LogGroup(self, "WorkerLogs", retention=logs.RetentionDays.TWO_WEEKS,
+                                    removal_policy=RemovalPolicy.DESTROY),
+        )
+        worker.configure_async_invoke(max_event_age=Duration.minutes(1), retry_attempts=0)
+        worker.grant_invoke(chat_fn)
+        chat_fn.add_environment("INFRAPILOT_CHAT_WORKER", worker.function_name)
         sessions.grant(chat_fn, "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem",
-                       "dynamodb:BatchWriteItem")
-        artifacts.grant_put(chat_fn, "plans/*")
+                       "dynamodb:BatchWriteItem", "dynamodb:GetItem")
         artifacts.grant_read(chat_fn, "plans/*")
+        artifacts.grant_read(chat_fn, "message-jobs/*")
         artifacts.grant_put(chat_fn, "requests/*")  # the bundle each deploy was made from
         # Signs the browser's upload link for a user's site zip, then checks the zip (decision 006).
         artifacts.grant_put(chat_fn, "uploads/*")
@@ -218,13 +233,25 @@ class ChatStack(Stack):
         # Transactions (approving takes the user's lock) are checked as their PutItem/UpdateItem.
         requests.grant(chat_fn, "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
                        "dynamodb:DeleteItem", "dynamodb:Query")
-        validator.grant_invoke(chat_fn)
+        sessions.grant(worker, "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem",
+                       "dynamodb:BatchWriteItem")
+        artifacts.grant_put(worker, "plans/*")
+        artifacts.grant_put(worker, "message-jobs/*")
+        # The existing "delete my sandbox" chat flow now runs in the worker.
+        requests.grant(worker, "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query")
+        workflow.teardown.grant_start_execution(worker)
+        validator.grant_invoke(worker)
+        worker.add_to_role_policy(iam.PolicyStatement(
+            actions=["ssm:GetParameter"],
+            resources=[self.format_arn(service="ssm", resource="parameter",
+                                       resource_name=OPENAI_KEY_PARAM.lstrip("/"))]))
+        worker.add_to_role_policy(iam.PolicyStatement(actions=["bedrock:Retrieve"],
+                                                       resources=[knowledge_base_arn]))
+
         chat_fn.add_to_role_policy(iam.PolicyStatement(
             actions=["ssm:GetParameter"],
-            resources=[self.format_arn(service="ssm", resource="parameter", resource_name=name.lstrip("/"))
-                       for name in (OPENAI_KEY_PARAM, GITHUB_TOKEN_PARAM)]))
-        chat_fn.add_to_role_policy(iam.PolicyStatement(actions=["bedrock:Retrieve"],
-                                                       resources=[knowledge_base_arn]))
+            resources=[self.format_arn(service="ssm", resource="parameter",
+                                       resource_name=GITHUB_TOKEN_PARAM.lstrip("/"))]))
 
         # API: Cognito checks the token before the Lambda runs; /health stays open.
         api = apigw.HttpApi(
@@ -248,6 +275,7 @@ class ChatStack(Stack):
         for path, method in [("/sessions", apigw.HttpMethod.POST),
                              ("/sessions/{session_id}", apigw.HttpMethod.GET),
                              ("/sessions/{session_id}/messages", apigw.HttpMethod.POST),
+                             ("/sessions/{session_id}/jobs/{job_id}", apigw.HttpMethod.GET),
                              ("/requests", apigw.HttpMethod.POST),
                              ("/requests", apigw.HttpMethod.GET),
                              ("/requests/{request_id}", apigw.HttpMethod.GET),
@@ -260,8 +288,8 @@ class ChatStack(Stack):
                              ("/pull-requests", apigw.HttpMethod.POST)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
 
-        # Alarms, email alerts, a monthly budget and a dashboard (monitoring.py).
-        Monitoring(self, "Monitoring", chat_fn=chat_fn, validator=validator, ops=workflow.ops,
+        # Chat workload alarms follow the worker; API metrics still cover the short HTTP requests.
+        Monitoring(self, "Monitoring", chat_fn=worker, validator=validator, ops=workflow.ops,
                    janitor=workflow.janitor, deploy=workflow.deploy, teardown=workflow.teardown, api=api)
 
         # The frontend reads these at startup, so nobody copies IDs into a .env file to deploy.
