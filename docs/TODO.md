@@ -56,6 +56,8 @@ Last updated: 2026-12-04
   - [x] Infra tests run on a fresh clone: a stand-in `versions.json` in `infra/tests/fixtures/` (they failed without the data pipeline's file)
 
 - [ ] Phase 6: stretch goals and the demo
+  - [x] Download generated files: a Download button on each file, and "Download all (.zip)" under each reply with files (every file at its path, plus a README with the setup steps). Built in the browser, no backend change
+  - [ ] Try the download on the live site after deploy
 
 ## Not doing (decision 006)
 

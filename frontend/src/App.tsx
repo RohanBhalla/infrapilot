@@ -13,6 +13,7 @@ import {
 } from "./api";
 import type { ChatMessage, DeployRequest, GeneratedFile, MessageReply, Plan } from "./api";
 import { DeployPanel, History, PullRequestPanel, hasTemplate, hasWorkflow } from "./deploy";
+import { downloadAll, downloadFile } from "./download";
 
 const SESSION_KEY = "infrapilot.sessionId";
 
@@ -33,9 +34,14 @@ function FileBlock({ file }: { file: GeneratedFile }) {
     <figure className="file-block">
       <figcaption>
         <code>{file.path}</code>
-        <button type="button" className="copy-button" onClick={copy}>
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <span className="file-actions">
+          <button type="button" className="copy-button" onClick={copy}>
+            {copied ? "Copied" : "Copy"}
+          </button>
+          <button type="button" className="copy-button" onClick={() => downloadFile(file)}>
+            Download
+          </button>
+        </span>
       </figcaption>
       <pre>
         <code>{file.content}</code>
@@ -44,7 +50,9 @@ function FileBlock({ file }: { file: GeneratedFile }) {
   );
 }
 
-function ChatBubble({ message, reply, children }: { message: ChatMessage; reply?: MessageReply; children?: ReactNode }) {
+function ChatBubble({ message, reply, plan, children }: {
+  message: ChatMessage; reply?: MessageReply; plan?: Plan; children?: ReactNode;
+}) {
   const isUser = message.role === "user";
 
   return (
@@ -83,6 +91,14 @@ function ChatBubble({ message, reply, children }: { message: ChatMessage; reply?
           )}
         </div>
         {!isUser && message.files?.map((file) => <FileBlock file={file} key={file.path} />)}
+        {!isUser && message.files && message.files.length > 0 && (
+          <div className="download-all">
+            <button type="button" className="copy-button" onClick={() => downloadAll(message, plan)}>
+              Download all (.zip)
+            </button>
+            <span>Every file at its path, plus a README with the setup steps. Unzip it into your repo.</span>
+          </div>
+        )}
         {children}
         {!isUser && message.citations.length > 0 && (
           <div className="citations" aria-label="Sources">
@@ -394,6 +410,7 @@ export default function App() {
               <ChatBubble
                 key={message.id}
                 message={message}
+                plan={plans[message.id]}
                 reply={message.role === "assistant" && index === messages.length - 1 ? latestReply ?? undefined : undefined}
               >
                 {sessionId && message.role === "assistant" && hasTemplate(message) && (
