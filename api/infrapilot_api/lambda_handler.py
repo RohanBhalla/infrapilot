@@ -9,6 +9,7 @@ INFRAPILOT_VALIDATOR_FUNCTION (the Lambda that runs the linters on generated fil
 REQUESTS_TABLE (deploy requests), SANDBOX_BOUNDARY_ARN (InfraPilotSandbox's permissions boundary),
 DEPLOY_STATE_MACHINE and TEARDOWN_STATE_MACHINE (the sandbox workflows), GITHUB_TOKEN_PARAM (SSM
 SecureString name) and GITHUB_SAMPLE_REPO (the repo workflows are opened in as pull requests).
+INFRAPILOT_CHAT_WORKER enables asynchronous messages and the authenticated job status route.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from .deploy_requests import DynamoRequestStore
 from .deploys import DeployRequestIn, DeployService, RejectIn
 from .dynamo import DynamoSessionStore
 from .github_pr import GitHub, PullRequestIn, PullRequestService, configured_repo
+from .message_jobs import MessageJobs
 from .schemas import MessageIn
 from .service import ChatError, ChatService, Unauthorized, Unavailable, build_answers, build_assistant
 
@@ -47,6 +49,8 @@ def _answers():
 bucket = os.environ.get("ARTIFACTS_BUCKET")
 plans = S3PlanStore(bucket) if bucket else None
 chat = ChatService(DynamoSessionStore(os.environ.get("SESSIONS_TABLE", "")), _answers, build_assistant, plans=plans)
+worker = os.environ.get("INFRAPILOT_CHAT_WORKER")
+jobs = MessageJobs(chat, bucket, worker) if worker and bucket else None
 
 
 class _NoDeployer:
@@ -120,7 +124,16 @@ def read_session(session_id: str):
 @app.post("/sessions/<session_id>/messages")
 def post_message(session_id: str):
     body = MessageIn.model_validate_json(app.current_event.body or "")
+    if jobs:
+        return _json(202, jobs.submit(_user(), session_id, body))
     return _json(200, chat.post_message(_user(), session_id, body))
+
+
+@app.get("/sessions/<session_id>/jobs/<job_id>")
+def read_message_job(session_id: str, job_id: str):
+    if jobs is None:
+        raise Unavailable("background chat isn't configured")
+    return _json(200, jobs.get(_user(), session_id, job_id))
 
 
 @app.post("/requests")

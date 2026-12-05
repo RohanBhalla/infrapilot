@@ -88,6 +88,13 @@ type Session = {
   messages: ChatMessage[];
 };
 
+type MessageJob = {
+  id: string;
+  status: "pending" | "running" | "complete" | "failed";
+  result?: MessageReply;
+  detail?: string;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const base = apiBase();
   if (!base) {
@@ -137,14 +144,25 @@ export async function sendMessage(
   sessionId: string,
   content: string,
 ): Promise<MessageReply> {
-  return request<MessageReply>(
-    `/sessions/${encodeURIComponent(sessionId)}/messages`,
+  const path = `/sessions/${encodeURIComponent(sessionId)}`;
+  const reply = await request<MessageReply | MessageJob>(
+    `${path}/messages`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content }),
     },
   );
+  // Local development still returns a reply immediately; AWS returns a job ID.
+  if ("message" in reply) return reply;
+  const deadline = Date.now() + 310_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    const job = await request<MessageJob>(`${path}/jobs/${encodeURIComponent(reply.id)}`);
+    if (job.status === "complete" && job.result) return job.result;
+    if (job.status === "failed") throw new Error(job.detail || "Your message could not be processed.");
+  }
+  throw new Error("Processing took too long. Reload the conversation before retrying.");
 }
 
 // Deploy requests ---------------------------------------------------------------------------

@@ -146,12 +146,46 @@ def step(message: str, state: DialogState, classification: Classification, versi
     c = classification
     if repo is not None:
         state.repo = repo
+    if not state.awaiting_confirmation and message.strip().lower().rstrip(".!?") in {
+            "cancel", "cancel task", "never mind", "nevermind", "stop"}:
+        _reset(state)
+        return Turn(type="clarification", intent="other", confidence=c.confidence,
+                    standalone_question=message, cost_usd=c.cost_usd, state=state,
+                    message="OK, I've cancelled the current task. What would you like help with?")
+    if state.awaiting_confirmation:
+        # A bare yes/no answers our confirmation, even if the classifier calls it Q&A.
+        pending = state.pending_intent or state.intent  # also reads older saved sessions
+        answer = message.strip().lower().rstrip(".!?")
+        if answer in {"no", "nope", "no thanks", "cancel", "never mind", "nevermind"}:
+            if state.pending_intent:
+                state.awaiting_confirmation = False
+                state.pending_intent, state.pending_params = None, {}
+            else:
+                _reset(state)
+            return Turn(type="clarification", intent=state.intent or "other", confidence=c.confidence,
+                        standalone_question=message, cost_usd=c.cost_usd, state=state,
+                        message="OK. I'll keep your previous task." if state.intent else
+                                "OK. What would you like help with?")
+        accepted = answer in {"yes", "yes please", "yeah", "yep", "sure", "ok", "okay", "go ahead", "do it"}
+        if pending and (accepted or (c.intent == pending and c.confidence >= CONFIRM_BELOW)):
+            params = state.pending_params if state.pending_intent else state.params
+            _reset(state, intent=pending, params=dict(params), confirmed=True)
+            c = Classification(pending, c.confidence, c.standalone_question,
+                               c.params if c.intent == pending else {}, c.cost_usd)
+        elif c.intent == pending:
+            return Turn(type="confirmation", state=state, intent=pending, confidence=c.confidence,
+                        standalone_question=c.standalone_question, cost_usd=c.cost_usd,
+                        params=state.pending_params or state.params,
+                        message=f"Just to check: do you want me to set up {LABELS[pending]}?")
+        else:
+            if not state.pending_intent:
+                _reset(state)  # unconfirmed task from an older saved session
+            state.awaiting_confirmation = False
+            state.pending_intent, state.pending_params = None, {}
+
     intent = INTENTS[c.intent]
     base = {"intent": c.intent, "confidence": c.confidence, "standalone_question": c.standalone_question,
             "cost_usd": c.cost_usd}
-
-    if intent.kind != "task" and state.awaiting_confirmation:
-        _reset(state)  # the user didn't confirm the task; drop it
 
     if intent.kind == "teardown":  # leaves an unfinished task alone, like a question
         return Turn(type="teardown", teardown="ask", state=state, **base)
@@ -180,18 +214,22 @@ def step(message: str, state: DialogState, classification: Classification, versi
     # A task. A different task than the one in progress starts fresh; carrying on with the
     # same task (answering our questions, changing a detail) counts as confirmed.
     continuing = state.intent == intent.name and state.status in ("collecting", "ready")
+    if c.confidence < CONFIRM_BELOW and not continuing and not (
+            state.intent == intent.name and state.confirmed):
+        candidate = DialogState(intent=intent.name, repo=state.repo)
+        _apply(intent, candidate, c.params, message)
+        filled = _apply_repo(intent, candidate)
+        intro = _repo_intro(repo, filled) if repo else ""
+        state.pending_intent, state.pending_params = intent.name, candidate.params
+        state.awaiting_confirmation = True
+        return Turn(type="confirmation", state=state, params=dict(candidate.params),
+                    message=intro + f"Just to check: do you want me to set up {LABELS[intent.name]}?", **base)
+
     if state.intent != intent.name:
         _reset(state, intent=intent.name)
-    if state.awaiting_confirmation:
-        state.awaiting_confirmation, state.confirmed = False, True  # same intent again means "yes"
     _apply(intent, state, c.params, message)
     filled = _apply_repo(intent, state)
     intro = _repo_intro(repo, filled) if repo else ""  # said once, when the repo is first read
-
-    if c.confidence < CONFIRM_BELOW and not (state.confirmed or continuing):
-        state.awaiting_confirmation, state.status = True, "collecting"
-        return Turn(type="confirmation", state=state, params=dict(state.params),
-                    message=intro + f"Just to check: do you want me to set up {LABELS[intent.name]}?", **base)
 
     if intent.name == "eks_cluster" and state.params.get("cost_ack") is False:
         state.status = "cancelled"
