@@ -412,6 +412,21 @@ h1 {
   cursor: pointer;
 }
 
+.file-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.download-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  color: #4b5d66;
+  font-size: 11px;
+}
+
 .file-block pre {
   max-height: 420px;
   margin: 0;
