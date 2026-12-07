@@ -155,7 +155,7 @@ export async function sendMessage(
   );
   // Local development still returns a reply immediately; AWS returns a job ID.
   if ("message" in reply) return reply;
-  const deadline = Date.now() + 310_000;
+  const deadline = Date.now() + 610_000; // a burst can wait in the queue for a while
   while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
     const job = await request<MessageJob>(`${path}/jobs/${encodeURIComponent(reply.id)}`);

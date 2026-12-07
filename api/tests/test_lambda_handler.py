@@ -22,7 +22,20 @@ def handler(monkeypatch):
     svc = FakeService()
     monkeypatch.setattr(lh, "chat", ChatService(InMemorySessionStore(), lambda: svc,
                                                 lambda llm: Assistant(ScriptedClassifier())))
+    monkeypatch.setattr(lh, "limits", FakeLimits())
     return lh.lambda_handler
+
+
+class FakeLimits:
+    def __init__(self, full=()):
+        self.full, self.hits = set(full), []
+
+    def hit(self, user, kind):
+        from infrapilot_api.rate_limit import RateLimited
+
+        self.hits.append((user, kind))
+        if kind in self.full:
+            raise RateLimited("You've reached the limit of 20 messages per 5 minutes. Try again in 42 seconds.", 42)
 
 
 class Context:
@@ -102,3 +115,21 @@ def test_request_routes(monkeypatch, handler):
     assert call(handler, "POST", f"/requests/{rid}/teardown")[1]["status"] == "torn_down"
     status, history = call(handler, "GET", "/requests")
     assert status == 200 and [h["status"] for h in history] == ["torn_down", "rejected"]
+
+
+def test_too_many_messages_get_429_with_retry_after(monkeypatch, handler):
+    from infrapilot_api import lambda_handler as lh
+
+    _, s = call(handler, "POST", "/sessions")
+    monkeypatch.setattr(lh, "limits", FakeLimits(full={"message"}))
+    r = handler(event("POST", f"/sessions/{s['id']}/messages", body={"content": "hi"}), Context())
+    assert r["statusCode"] == 429 and r["headers"]["Retry-After"] == "42"
+    assert "Try again in 42 seconds" in json.loads(r["body"])["detail"]
+
+
+def test_messages_are_counted_per_user(handler):
+    from infrapilot_api import lambda_handler as lh
+
+    _, s = call(handler, "POST", "/sessions")
+    call(handler, "POST", f"/sessions/{s['id']}/messages", body={"content": "How do I deploy?"})
+    assert lh.limits.hits == [("alice", "message")]

@@ -33,14 +33,14 @@ class FakeChat:
         return Reply(text=f"reply to {body.content}")
 
 
-class FakeLambda:
+class FakeSqs:
     def __init__(self, fail=False):
         self.events, self.fail = [], fail
 
-    def invoke(self, FunctionName, InvocationType, Payload):
+    def send_message(self, QueueUrl, MessageBody):
         if self.fail:
-            raise RuntimeError("invoke failed")
-        self.events.append(json.loads(Payload))
+            raise RuntimeError("send failed")
+        self.events.append(json.loads(MessageBody))
 
 
 @pytest.fixture
@@ -55,8 +55,8 @@ def env(monkeypatch):
         s3 = boto3.client("s3")
         s3.create_bucket(Bucket=BUCKET)
         store = DynamoSessionStore("sessions", table=table)
-        chat, invoker = FakeChat(store), FakeLambda()
-        jobs = MessageJobs(chat, BUCKET, "worker", s3=s3, lambda_client=invoker)
+        chat, invoker = FakeChat(store), FakeSqs()
+        jobs = MessageJobs(chat, BUCKET, "https://sqs/chat", s3=s3, sqs=invoker)
         yield jobs, chat, invoker, store.create("alice").id
 
 
@@ -100,7 +100,7 @@ def test_a_failure_is_recorded_raised_and_releases_the_lock(env):
 def test_a_job_past_its_deadline_shows_failed_and_is_not_started(env, monkeypatch):
     jobs, chat, invoker, sid = env
     job = jobs.submit("alice", sid, MessageIn(content="hi"))
-    later = time.time() + 600
+    later = time.time() + 700  # past the 10-minute job deadline
     monkeypatch.setattr(time, "time", lambda: later)
     assert jobs.get("alice", sid, job["id"])["status"] == "failed"
     jobs.process(invoker.events[0])  # the event arrived too late: ignored
@@ -108,12 +108,12 @@ def test_a_job_past_its_deadline_shows_failed_and_is_not_started(env, monkeypatc
     assert jobs.submit("alice", sid, MessageIn(content="again"))["status"] == "pending"  # stale lock expired
 
 
-def test_if_the_worker_cannot_be_started_the_job_fails_and_the_lock_is_released(env):
+def test_if_the_message_cannot_be_queued_the_job_fails_and_the_lock_is_released(env):
     jobs, _, _, sid = env
-    jobs.lambda_client = FakeLambda(fail=True)
+    jobs.sqs = FakeSqs(fail=True)
     with pytest.raises(Unavailable):
         jobs.submit("alice", sid, MessageIn(content="hi"))
-    jobs.lambda_client = FakeLambda()
+    jobs.sqs = FakeSqs()
     assert jobs.submit("alice", sid, MessageIn(content="hi"))["status"] == "pending"
 
 
@@ -126,3 +126,19 @@ def test_users_cannot_see_each_others_jobs_or_sessions(env):
         jobs.submit("bob", sid, MessageIn(content="hi"))
     with pytest.raises(NotFound):
         jobs.get("alice", sid, "../../etc")  # not a job id
+
+
+def test_the_worker_reads_jobs_from_sqs_records(env, monkeypatch):
+    from infrapilot_api import message_jobs
+
+    jobs, chat, invoker, sid = env
+    job = jobs.submit("alice", sid, MessageIn(content="hi"))
+    monkeypatch.setenv("ARTIFACTS_BUCKET", BUCKET)
+    import sys
+    import types
+    fake = types.ModuleType("infrapilot_api.lambda_handler")
+    fake.chat = chat
+    monkeypatch.setitem(sys.modules, "infrapilot_api.lambda_handler", fake)
+    monkeypatch.setattr(message_jobs.boto3, "client", lambda name: jobs.s3)
+    message_jobs.handler({"Records": [{"body": json.dumps(invoker.events[0])}]}, None)
+    assert jobs.get("alice", sid, job["id"])["status"] == "complete"

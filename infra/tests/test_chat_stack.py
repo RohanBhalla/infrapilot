@@ -237,3 +237,18 @@ def test_container_sandboxes_build_with_codebuild_and_push_only_to_sandbox_repos
                   for s in p["Properties"]["PolicyDocument"]["Statement"]]
     pushes = [s for s in statements if "ecr:PutImage" in str(s["Action"])]
     assert pushes and all("repository/ip-sbx-*" in str(s["Resource"]) for s in pushes)
+
+
+def test_chat_messages_go_through_a_queue_with_a_dead_letter_queue(built):
+    _, t = built
+    queues = t.find_resources("AWS::SQS::Queue")
+    main = next(q["Properties"] for q in queues.values() if "RedrivePolicy" in q["Properties"])
+    assert main["RedrivePolicy"]["maxReceiveCount"] == 2
+    assert main["VisibilityTimeout"] > 180  # longer than the worker's 3-minute timeout
+    assert all(q["Properties"]["SqsManagedSseEnabled"] for q in queues.values())
+    # At most 3 workers at once, one message each, so a burst can't use up the account's Lambdas.
+    t.has_resource_properties("AWS::Lambda::EventSourceMapping", {
+        "BatchSize": 1, "ScalingConfig": {"MaximumConcurrency": 3}})
+    api = next(f["Properties"] for f in t.find_resources("AWS::Lambda::Function").values()
+               if f["Properties"].get("Handler") == "infrapilot_api.lambda_handler.lambda_handler")
+    assert "INFRAPILOT_CHAT_QUEUE" in api["Environment"]["Variables"]

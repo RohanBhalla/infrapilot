@@ -2,7 +2,7 @@
 
 Every alarm sends to one SNS topic. Deploy with `-c alertEmail=you@example.com` and that address
 gets the alerts (AWS emails a confirmation link first) and the monthly budget is created too; set
-`-c monthlyBudgetUsd=30` to change the budget. Cost: the 9 alarms and the dashboard fit in
+`-c monthlyBudgetUsd=30` to change the budget. Cost: the 10 alarms and the dashboard fit in
 CloudWatch's free tier (10 alarms, 3 dashboards); the budget and SNS email are free.
 """
 
@@ -22,7 +22,7 @@ BUDGET_ALERTS = [("ACTUAL", 50), ("ACTUAL", 80), ("ACTUAL", 100), ("FORECASTED",
 
 class Monitoring(Construct):
     def __init__(self, scope: Construct, construct_id: str, *, chat_fn, validator, ops, janitor,
-                 deploy, teardown, api, worker=None) -> None:
+                 deploy, teardown, api, worker=None, dead_letters=None) -> None:
         super().__init__(scope, construct_id)
         stack = Stack.of(self)
         email = stack.node.try_get_context("alertEmail")
@@ -69,6 +69,11 @@ class Monitoring(Construct):
               "a sandbox teardown failed, so a sandbox may still be running and costing money")
         alarm("ApiServerErrors", api.metric_server_error(period=FIVE_MIN), 5,
               "the API returned 5+ server errors (5xx) in 5 minutes")
+
+        # A chat message failed twice and was moved to the dead-letter queue.
+        if dead_letters is not None:
+            alarm("ChatDeadLetters", dead_letters.metric_approximate_number_of_messages_visible(
+                period=FIVE_MIN, statistic="Maximum"), 1, "a chat message failed twice and is in the dead-letter queue")
 
         # Scalability: the account runs at most 10 Lambdas at once, so a throttle means a user was turned away.
         alarm("ChatThrottled", total("Chat throttles", [f.metric_throttles(period=FIVE_MIN) for f in chat_fns]), 1,
