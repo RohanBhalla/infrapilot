@@ -243,8 +243,9 @@ class ChatStack(Stack):
         worker.add_event_source(event_sources.SqsEventSource(chat_queue, batch_size=1, max_concurrency=3))
         chat_queue.grant_send_messages(chat_fn)
         chat_fn.add_environment("INFRAPILOT_CHAT_QUEUE", chat_queue.queue_url)
+        # DeleteItem: the one-time GitHub state value is used up, and "Disconnect" (connections.py).
         sessions.grant(chat_fn, "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem",
-                       "dynamodb:BatchWriteItem", "dynamodb:GetItem")
+                       "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:DeleteItem")
         artifacts.grant_read(chat_fn, "plans/*")
         artifacts.grant_read(chat_fn, "message-jobs/*")
         artifacts.grant_put(chat_fn, "requests/*")  # the bundle each deploy was made from
