@@ -35,6 +35,13 @@ def test_nine_alarms_all_email_the_alert_topic(tmp_path):
     t.has_resource_properties("AWS::SNS::Subscription", {"Protocol": "email", "Endpoint": "team@example.com"})
 
 
+def functions(t):
+    """Logical ids of the API function and the background worker."""
+    return [logical for logical, f in t.find_resources("AWS::Lambda::Function").items()
+            if f["Properties"].get("Handler") in ("infrapilot_api.lambda_handler.lambda_handler",
+                                              "infrapilot_api.message_jobs.handler")]
+
+
 def test_alarms_watch_the_right_things(tmp_path):
     _, t = synth(tmp_path, alertEmail="team@example.com")
     found = alarms(t)
@@ -42,7 +49,12 @@ def test_alarms_watch_the_right_things(tmp_path):
     def one(name):
         return next(a for logical, a in found.items() if name in logical)
 
-    assert one("ChatThrottled")["MetricName"] == "Throttles"
+    # The chat alarms add up the API function and the background worker.
+    for name, metric in (("ChatErrors", "Errors"), ("ChatThrottled", "Throttles")):
+        parts = [m["MetricStat"]["Metric"] for m in one(name)["Metrics"] if "MetricStat" in m]
+        assert [p["MetricName"] for p in parts] == [metric, metric]
+        assert {str(p["Dimensions"][0]["Value"]) for p in parts} == {
+            "{'Ref': '" + f + "'}" for f in functions(t)}
     assert one("JanitorErrors")["MetricName"] == "Errors" and one("JanitorErrors")["Period"] == 3600
     assert one("DeployFailed")["MetricName"] == "ExecutionsFailed"
     assert one("ApiServerErrors")["MetricName"] == "5xx" and one("ApiServerErrors")["Threshold"] == 5

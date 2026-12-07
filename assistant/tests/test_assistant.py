@@ -173,3 +173,35 @@ def test_pasted_tool_output_is_a_failure_to_explain_even_as_a_question():
     short = step("ECS says CannotPullContainerError", DialogState(),
                  C("explain_failure", params={"error_text": "CannotPullContainerError"}))
     assert short.error_text == "CannotPullContainerError"  # one line: the model's copy is enough
+
+
+def test_unsure_switch_keeps_the_current_task_until_confirmed():
+    st = DialogState(intent="deploy_lambda", params={"trigger": "schedule"}, status="collecting")
+    t = step("maybe a dockerfile", st, C("containerize", conf=0.5, params={"language": "node"}))
+    assert t.type == "confirmation" and st.pending_intent == "containerize"
+    assert st.intent == "deploy_lambda" and st.params == {"trigger": "schedule"}  # not wiped yet
+    t = step("yes", st, C("qa", conf=0.4))  # a bare yes counts, whatever the classifier says
+    assert st.intent == "containerize" and st.params["language"] == "node" and st.pending_intent is None
+    assert t.type == "clarification" and t.questions[0].slot == "app_port"
+
+
+def test_saying_no_to_an_unsure_switch_keeps_the_previous_task():
+    st = DialogState(intent="deploy_lambda", params={"trigger": "schedule"}, status="collecting")
+    step("maybe a dockerfile", st, C("containerize", conf=0.5))
+    t = step("no", st, C("qa"))
+    assert "keep your previous task" in t.message
+    assert st.intent == "deploy_lambda" and st.params == {"trigger": "schedule"}
+    assert not st.awaiting_confirmation and st.pending_intent is None
+
+
+def test_a_question_instead_of_an_answer_drops_only_the_proposed_task():
+    st = DialogState(intent="deploy_lambda", params={"trigger": "schedule"}, status="collecting")
+    step("maybe a dockerfile", st, C("containerize", conf=0.5))
+    t = step("how does ECR pricing work?", st, C("qa"))
+    assert t.type == "answer" and st.intent == "deploy_lambda" and st.pending_intent is None
+
+
+def test_cancel_clears_the_current_task():
+    st = DialogState(intent="deploy_lambda", params={"trigger": "schedule"}, status="collecting")
+    t = step("Cancel.", st, C("deploy_lambda"))
+    assert "cancelled" in t.message and st.intent is None and st.params == {}

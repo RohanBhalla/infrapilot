@@ -137,6 +137,9 @@ class MessageJobs:
             status = "complete"
         except Exception:
             log.exception("background chat failed", extra={"job_id": job_id})
+            # Fail the invocation too (after `finally` records it), so the ChatErrors alarm sees it.
+            # Async retries are off, so the message isn't processed twice.
+            raise
         finally:
             try:
                 self.table.update_item(Key=key, UpdateExpression="SET #status = :status",

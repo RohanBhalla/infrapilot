@@ -288,8 +288,9 @@ class ChatStack(Stack):
                              ("/pull-requests", apigw.HttpMethod.POST)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
 
-        # Chat workload alarms follow the worker; API metrics still cover the short HTTP requests.
-        Monitoring(self, "Monitoring", chat_fn=worker, validator=validator, ops=workflow.ops,
+        # Alarms, email alerts, a monthly budget and a dashboard (monitoring.py). The chat alarms
+        # watch both the API function and the background worker.
+        Monitoring(self, "Monitoring", chat_fn=chat_fn, worker=worker, validator=validator, ops=workflow.ops,
                    janitor=workflow.janitor, deploy=workflow.deploy, teardown=workflow.teardown, api=api)
 
         # The frontend reads these at startup, so nobody copies IDs into a .env file to deploy.

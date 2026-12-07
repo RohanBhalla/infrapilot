@@ -54,6 +54,8 @@ Last updated: 2026-12-04
 
 - [ ] Phase 5: end-to-end evaluation and hardening
   - [x] Infra tests run on a fresh clone: a stand-in `versions.json` in `infra/tests/fixtures/` (they failed without the data pipeline's file)
+  - [x] Chat messages run in a background worker (up to 3 minutes) so slow replies no longer hit the API's 29 s limit; an unsure task switch keeps the current task until the user says yes (#38). The chat error and throttle alarms watch both the API and the worker
+  - [ ] Try #38 on AWS: a normal reply, a slow plan, two messages at once (the second is refused), and an unsure switch answered with yes and with no
 
 - [ ] Phase 6: stretch goals and the demo
 
