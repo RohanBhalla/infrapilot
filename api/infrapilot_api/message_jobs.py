@@ -1,7 +1,9 @@
 """Background chat using the existing sessions table and artifacts bucket.
 
-The API queues a Lambda invocation and returns a job ID. The worker runs ChatService
-unchanged and saves the reply in S3; the browser polls the authenticated job route.
+The API puts the message on an SQS queue (the Assignment 1 pattern) and returns a job ID. The
+worker Lambda reads the queue, runs ChatService unchanged and saves the reply in S3; the browser
+polls the authenticated job route. The queue absorbs bursts: at most a few workers run at once
+(the event source's maximum concurrency), and the rest wait their turn instead of failing.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from .schemas import MessageIn
 from .service import ChatError, NotFound, Unavailable
 
 log = logging.getLogger(__name__)
-JOB_SECONDS = 300  # covers the one-minute queue window and three-minute worker timeout
+JOB_SECONDS = 600  # time in the queue during a burst, plus the worker's 3-minute timeout
 
 
 class MessageBusy(ChatError):
@@ -27,11 +29,11 @@ class MessageBusy(ChatError):
 
 
 class MessageJobs:
-    def __init__(self, chat, bucket: str, worker: str = "", s3=None, lambda_client=None):
+    def __init__(self, chat, bucket: str, queue_url: str = "", s3=None, sqs=None):
         self.chat, self.table = chat, chat.store.table
-        self.bucket, self.worker = bucket, worker
+        self.bucket, self.queue_url = bucket, queue_url
         self.s3 = s3 or boto3.client("s3")
-        self.lambda_client = lambda_client
+        self.sqs = sqs
 
     @staticmethod
     def _key(user, session_id, job_id):
@@ -75,12 +77,12 @@ class MessageJobs:
         try:
             self.table.put_item(Item={**self._key(user, session_id, job_id), "status": "pending",
                                       "deadline": deadline, "expires_at": now + 30 * 86400})
-            client = self.lambda_client or boto3.client("lambda")
-            client.invoke(FunctionName=self.worker, InvocationType="Event", Payload=json.dumps({
+            client = self.sqs or boto3.client("sqs")
+            client.send_message(QueueUrl=self.queue_url, MessageBody=json.dumps({
                 "user": user, "session_id": session_id, "job_id": job_id,
-                "body": body.model_dump(mode="json")}).encode())
+                "body": body.model_dump(mode="json")}))
         except Exception as exc:
-            # An invoke response can be lost after AWS accepts it. Do not unlock a
+            # A send response can be lost after SQS accepts it. Do not unlock a
             # job that the worker has already claimed, or process a queued failure later.
             try:
                 self.table.update_item(
@@ -150,8 +152,12 @@ class MessageJobs:
 
 
 def handler(event, context):
+    """SQS event (batch size 1). A failure raises, so the message comes back after the visibility
+    timeout; `process` then sees the job is no longer pending and drops it."""
     # Reuse the existing service setup, including SSM key loading and the Knowledge Base.
     import os
     from .lambda_handler import chat
 
-    MessageJobs(chat, os.environ["ARTIFACTS_BUCKET"]).process(event)
+    jobs = MessageJobs(chat, os.environ["ARTIFACTS_BUCKET"])
+    for record in event.get("Records", []):
+        jobs.process(json.loads(record["body"]))

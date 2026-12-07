@@ -9,7 +9,7 @@ INFRAPILOT_VALIDATOR_FUNCTION (the Lambda that runs the linters on generated fil
 REQUESTS_TABLE (deploy requests), SANDBOX_BOUNDARY_ARN (InfraPilotSandbox's permissions boundary),
 DEPLOY_STATE_MACHINE and TEARDOWN_STATE_MACHINE (the sandbox workflows), GITHUB_TOKEN_PARAM (SSM
 SecureString name) and GITHUB_SAMPLE_REPO (the repo workflows are opened in as pull requests).
-INFRAPILOT_CHAT_WORKER enables asynchronous messages and the authenticated job status route.
+INFRAPILOT_CHAT_QUEUE (SQS URL) enables queued messages and the authenticated job status route.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from .deploys import DeployRequestIn, DeployService, RejectIn
 from .dynamo import DynamoSessionStore
 from .github_pr import GitHub, PullRequestIn, PullRequestService, configured_repo
 from .message_jobs import MessageJobs
+from .rate_limit import RateLimited, RateLimiter
 from .schemas import MessageIn
 from .service import ChatError, ChatService, Unauthorized, Unavailable, build_answers, build_assistant
 
@@ -49,8 +50,9 @@ def _answers():
 bucket = os.environ.get("ARTIFACTS_BUCKET")
 plans = S3PlanStore(bucket) if bucket else None
 chat = ChatService(DynamoSessionStore(os.environ.get("SESSIONS_TABLE", "")), _answers, build_assistant, plans=plans)
-worker = os.environ.get("INFRAPILOT_CHAT_WORKER")
-jobs = MessageJobs(chat, bucket, worker) if worker and bucket else None
+queue_url = os.environ.get("INFRAPILOT_CHAT_QUEUE")
+jobs = MessageJobs(chat, bucket, queue_url) if queue_url and bucket else None
+limits = RateLimiter(chat.store.table)
 
 
 class _NoDeployer:
@@ -100,6 +102,12 @@ def _chat_error(exc: ChatError) -> Response:
     return _json(exc.status, {"detail": str(exc)})
 
 
+@app.exception_handler(RateLimited)
+def _rate_limited(exc: RateLimited) -> Response:
+    return Response(status_code=429, content_type=content_types.APPLICATION_JSON,
+                    body=json.dumps({"detail": str(exc)}), headers={"Retry-After": str(exc.retry_after)})
+
+
 @app.exception_handler(ValidationError)
 def _invalid(exc: ValidationError) -> Response:
     return _json(422, {"detail": exc.errors(include_url=False, include_context=False)})
@@ -124,6 +132,7 @@ def read_session(session_id: str):
 @app.post("/sessions/<session_id>/messages")
 def post_message(session_id: str):
     body = MessageIn.model_validate_json(app.current_event.body or "")
+    limits.hit(_user(), "message")
     if jobs:
         return _json(202, jobs.submit(_user(), session_id, body))
     return _json(200, chat.post_message(_user(), session_id, body))
@@ -139,6 +148,7 @@ def read_message_job(session_id: str, job_id: str):
 @app.post("/requests")
 def create_request():
     body = DeployRequestIn.model_validate_json(app.current_event.body or "")
+    limits.hit(_user(), "deploy")
     return _json(201, _deploys().create(_user(), body.session_id, body.message_id))
 
 
@@ -188,6 +198,7 @@ def request_logs(request_id: str):
 @app.post("/pull-requests")
 def open_pull_request():
     body = PullRequestIn.model_validate_json(app.current_event.body or "")
+    limits.hit(_user(), "pull_request")
     return _json(201, pulls.open(_user(), body.session_id, body.message_id))
 
 

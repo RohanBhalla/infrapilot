@@ -7,7 +7,7 @@ from infrapilot_infra.chat_stack import ChatStack
 
 KB_ARN = "arn:aws:bedrock:us-east-1:123456789012:knowledge-base/KB123"
 ALARMS = {"ChatErrors", "ValidatorErrors", "OpsErrors", "JanitorErrors", "DeployFailed", "TeardownFailed",
-          "ApiServerErrors", "ChatThrottled", "ApiSlow"}
+          "ApiServerErrors", "ChatThrottled", "ApiSlow", "ChatDeadLetters"}
 
 
 def synth(tmp_path, **context):
@@ -24,10 +24,10 @@ def alarms(t):
     return {logical: a["Properties"] for logical, a in t.find_resources("AWS::CloudWatch::Alarm").items()}
 
 
-def test_nine_alarms_all_email_the_alert_topic(tmp_path):
+def test_ten_alarms_all_email_the_alert_topic(tmp_path):
     _, t = synth(tmp_path, alertEmail="team@example.com")
     found = alarms(t)
-    assert len(found) == 9  # CloudWatch's free tier covers 10
+    assert len(found) == 10  # CloudWatch's free tier covers 10
     assert {name for name in ALARMS if any(name in logical for logical in found)} == ALARMS
     topic = next(iter(t.find_resources("AWS::SNS::Topic")))
     assert all(a["AlarmActions"] == [{"Ref": topic}] for a in found.values())
@@ -55,6 +55,7 @@ def test_alarms_watch_the_right_things(tmp_path):
         assert [p["MetricName"] for p in parts] == [metric, metric]
         assert {str(p["Dimensions"][0]["Value"]) for p in parts} == {
             "{'Ref': '" + f + "'}" for f in functions(t)}
+    assert one("ChatDeadLetters")["MetricName"] == "ApproximateNumberOfMessagesVisible"
     assert one("JanitorErrors")["MetricName"] == "Errors" and one("JanitorErrors")["Period"] == 3600
     assert one("DeployFailed")["MetricName"] == "ExecutionsFailed"
     assert one("ApiServerErrors")["MetricName"] == "5xx" and one("ApiServerErrors")["Threshold"] == 5
@@ -77,7 +78,7 @@ def test_without_an_email_there_is_no_budget_and_a_warning(tmp_path):
     stack, t = synth(tmp_path)
     t.resource_count_is("AWS::Budgets::Budget", 0)
     t.resource_count_is("AWS::SNS::Subscription", 0)
-    assert len(alarms(t)) == 9  # the alarms still exist and show in the console
+    assert len(alarms(t)) == 10  # the alarms still exist and show in the console
     Annotations.from_stack(stack).has_warning("*", Match.string_like_regexp("alertEmail"))
 
 

@@ -4,9 +4,22 @@ What's left to build, in the order we plan to do it. Update this file in the sam
 work: tick the box and add the PR number. Details for each item are in the
 [development plan](DEVELOPMENT_PLAN.md) and the [decisions](decisions/).
 
-Last updated: 2026-12-04
+Last updated: 2026-12-07
 
-## Now: users' own sites ([decision 006](decisions/006-user-code.md))
+## Now: a product users connect to (TA feedback, 2026-12-07)
+
+The TA asked for something useful in production: onboarding through a GitHub App, connecting the
+user's own AWS account, real deploys there (S3, sites, SQS, OpenSearch), and rate limits and
+queues so it scales. One PR per step, each deployed and tested before the next.
+
+- [x] 1. Chat queue and rate limits: messages go through SQS (at most 3 workers at once, a dead-letter queue and its alarm); per-user limits of 20 messages per 5 minutes, 200 a day, 10 deploys and 10 PRs a day (429 with Retry-After) (#40)
+- [ ] 2. GitHub App: install it on your repos during onboarding; read private repos; open PRs in your own repo
+- [ ] 3. Connect AWS: a one-click CloudFormation stack creates a limited role in your account (with your own external ID); InfraPilot checks it
+- [ ] 4. Deploy to your account: change set preview → approve → deploy; "My resources" with outputs and Delete
+- [ ] 5. New services and actions: S3 bucket, SQS queue, OpenSearch cluster; upload a file to a bucket, send a test message
+- [ ] 6. End to end in a second AWS account, docs (decision 007), demo script
+
+## Earlier: users' own sites ([decision 006](decisions/006-user-code.md))
 
 - [x] Decision 006: accept a public repo link (read for context) and a static site zip, never run users' code (#20)
 - [x] Read a linked public GitHub repo to fill in the chat's questions (`assistant/infrapilot_assistant/repo.py`) (#20)
@@ -55,11 +68,11 @@ Last updated: 2026-12-04
 - [ ] Phase 5: end-to-end evaluation and hardening
   - [x] Infra tests run on a fresh clone: a stand-in `versions.json` in `infra/tests/fixtures/` (they failed without the data pipeline's file)
   - [x] Chat messages run in a background worker (up to 3 minutes) so slow replies no longer hit the API's 29 s limit; an unsure task switch keeps the current task until the user says yes (#38). The chat error and throttle alarms watch both the API and the worker
-  - [ ] Try #38 on AWS: a normal reply, a slow plan, two messages at once (the second is refused), and an unsure switch answered with yes and with no
+  - [x] Tried #38 on AWS (2026-12-07): question 16 s and container plan 17 s through the worker, a second message while one runs gets 409, another user's job 404, the live site shows the pending message and the reply, no worker errors, all 9 alarms OK. The model was never unsure enough to ask "did you mean…?", so that path is covered by unit tests only
 
 - [ ] Phase 6: stretch goals and the demo
   - [x] Download generated files: a Download button on each file, and "Download all (.zip)" under each reply with files (every file at its path, plus a README with the setup steps). Built in the browser, no backend change
-  - [ ] Try the download on the live site after deploy
+  - [x] Tried on the live site (2026-12-05): a container plan showed Download on all 3 files, and the zip held them at their paths plus a README with the setup steps
 
 ## Not doing (decision 006)
 

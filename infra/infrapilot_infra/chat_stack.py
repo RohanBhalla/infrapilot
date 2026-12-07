@@ -28,9 +28,11 @@ from aws_cdk import (
     aws_events_targets as targets,
     aws_iam as iam,
     aws_lambda as lambda_,
+    aws_lambda_event_sources as event_sources,
     aws_logs as logs,
     aws_s3 as s3,
     aws_s3_deployment as s3deploy,
+    aws_sqs as sqs,
 )
 from constructs import Construct
 
@@ -214,9 +216,20 @@ class ChatStack(Stack):
             log_group=logs.LogGroup(self, "WorkerLogs", retention=logs.RetentionDays.TWO_WEEKS,
                                     removal_policy=RemovalPolicy.DESTROY),
         )
-        worker.configure_async_invoke(max_event_age=Duration.minutes(1), retry_attempts=0)
-        worker.grant_invoke(chat_fn)
-        chat_fn.add_environment("INFRAPILOT_CHAT_WORKER", worker.function_name)
+        # The chat queue (the Assignment 1 pattern): the API puts each message on it and the worker
+        # reads it. At most 3 workers run at once, so a burst waits in the queue instead of using up
+        # the account's 10 concurrent Lambdas. A message that fails twice goes to the dead-letter queue.
+        dead_letters = sqs.Queue(self, "ChatDeadLetters", retention_period=Duration.days(14),
+                                 encryption=sqs.QueueEncryption.SQS_MANAGED, enforce_ssl=True)
+        chat_queue = sqs.Queue(
+            self, "ChatQueue",
+            visibility_timeout=Duration.minutes(4),  # longer than the worker's 3-minute timeout
+            retention_period=Duration.hours(1),  # a job older than 10 minutes is dropped anyway
+            encryption=sqs.QueueEncryption.SQS_MANAGED, enforce_ssl=True,
+            dead_letter_queue=sqs.DeadLetterQueue(queue=dead_letters, max_receive_count=2))
+        worker.add_event_source(event_sources.SqsEventSource(chat_queue, batch_size=1, max_concurrency=3))
+        chat_queue.grant_send_messages(chat_fn)
+        chat_fn.add_environment("INFRAPILOT_CHAT_QUEUE", chat_queue.queue_url)
         sessions.grant(chat_fn, "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem",
                        "dynamodb:BatchWriteItem", "dynamodb:GetItem")
         artifacts.grant_read(chat_fn, "plans/*")
@@ -290,7 +303,8 @@ class ChatStack(Stack):
 
         # Alarms, email alerts, a monthly budget and a dashboard (monitoring.py). The chat alarms
         # watch both the API function and the background worker.
-        Monitoring(self, "Monitoring", chat_fn=chat_fn, worker=worker, validator=validator, ops=workflow.ops,
+        Monitoring(self, "Monitoring", chat_fn=chat_fn, worker=worker, dead_letters=dead_letters,
+                   validator=validator, ops=workflow.ops,
                    janitor=workflow.janitor, deploy=workflow.deploy, teardown=workflow.teardown, api=api)
 
         # The frontend reads these at startup, so nobody copies IDs into a .env file to deploy.
