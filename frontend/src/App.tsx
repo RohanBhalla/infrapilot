@@ -6,12 +6,14 @@ import { authConfigured, beginSignIn, beginSignOut, currentUser } from "./auth";
 import {
   ApiError,
   apiUrl,
+  connections,
   createSession,
   deploys,
   getSession,
   sendMessage,
 } from "./api";
-import type { ChatMessage, DeployRequest, GeneratedFile, MessageReply, Plan } from "./api";
+import type { ChatMessage, Connections, DeployRequest, GeneratedFile, MessageReply, Plan, Repo } from "./api";
+import { Setup, setupSkipped, takeGitHubCallback } from "./onboarding";
 import { DeployPanel, History, PullRequestPanel, hasTemplate, hasWorkflow } from "./deploy";
 import { downloadAll, downloadFile } from "./download";
 
@@ -135,7 +137,10 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const transcriptRef = useRef<HTMLElement>(null);
   const sendIdRef = useRef(0);
-  const [view, setView] = useState<"chat" | "deploys">("chat");
+  const [view, setView] = useState<"chat" | "deploys" | "setup">("chat");
+  const [conns, setConns] = useState<Connections | null>(null);
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [setupError, setSetupError] = useState<string | null>(null);
   const [plans, setPlans] = useState<Record<string, Plan>>({});
   const [requests, setRequests] = useState<DeployRequest[]>([]);
   const [requestsLoading, setRequestsLoading] = useState(false);
@@ -229,6 +234,38 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  const loadRepos = useCallback(async (c: Connections) => {
+    setConns(c);
+    try {
+      setRepos(c.github ? await connections.repos() : []);
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : "Couldn't load your repos.");
+    }
+  }, []);
+
+  // Connections: finish a GitHub install we just came back from, then show Setup until the user
+  // has connected GitHub or chosen to skip it.
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    (async () => {
+      const callback = takeGitHubCallback();
+      try {
+        const c = callback ? await connections.finishGitHub(callback.code, callback.state) : await connections.get();
+        if (cancelled) return;
+        await loadRepos(c);
+        if (callback || (!c.github && !setupSkipped())) setView("setup");
+      } catch (err) {
+        if (cancelled) return;
+        setSetupError(err instanceof Error ? err.message : "Couldn't load your connections.");
+        if (callback) setView("setup");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, loadRepos]);
 
   // Each reply's deploy (if any) comes from the user's history, so it survives a page reload.
   useEffect(() => {
@@ -328,6 +365,7 @@ export default function App() {
           {signedIn ? (
             <>
               <nav className="view-switch" aria-label="Views">
+                <button type="button" aria-pressed={view === "setup"} onClick={() => setView("setup")}>Setup</button>
                 <button type="button" aria-pressed={view === "chat"} onClick={() => setView("chat")}>Chat</button>
                 <button
                   type="button"
@@ -358,7 +396,30 @@ export default function App() {
         </div>
       </header>
 
-      {view === "deploys" && signedIn ? (
+      {view === "setup" && signedIn ? (
+        <section className="chat-panel" aria-label="Setup">
+          <div className="chat-heading">
+            <div>
+              <p className="eyebrow">GET STARTED</p>
+              <h1>Connect InfraPilot to your work</h1>
+              <p className="subtitle">Three steps, and InfraPilot writes files for your own repos.</p>
+            </div>
+          </div>
+          <section className="transcript">
+            <Setup
+              conns={conns}
+              repos={repos}
+              error={setupError}
+              onChange={(c) => void loadRepos(c)}
+              onStart={(text) => {
+                setView("chat");
+                void send(text);
+              }}
+              onSkip={() => setView("chat")}
+            />
+          </section>
+        </section>
+      ) : view === "deploys" && signedIn ? (
         <section className="chat-panel" aria-label="Deploys">
           <div className="chat-heading">
             <div>
@@ -436,8 +497,10 @@ export default function App() {
                     onFeedback={redoPlan}
                   />
                 )}
-                {sessionId && message.role === "assistant" && hasWorkflow(message) && (
-                  <PullRequestPanel sessionId={sessionId} message={message} />
+                {sessionId && message.role === "assistant" &&
+                  (hasWorkflow(message) || (conns?.github && (message.files?.length ?? 0) > 0)) && (
+                  <PullRequestPanel sessionId={sessionId} message={message} repos={conns?.github ? repos : []}
+                                    sampleAllowed={hasWorkflow(message)} />
                 )}
               </ChatBubble>
             ))

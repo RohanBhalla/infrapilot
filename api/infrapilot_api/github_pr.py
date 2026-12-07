@@ -1,12 +1,13 @@
-"""Open a generated GitHub Actions workflow as a pull request (plan step 7.3).
+"""Open generated files as a pull request (plan step 7.3, then TA feedback step 2).
 
-The target is one team-owned sample repo (`GITHUB_SAMPLE_REPO`), never a user's repo. The token is
-a fine-grained one that can only write to that repo (Contents, Pull requests and Workflows), kept
-in SSM Parameter Store and read once per Lambda instance.
+Two targets:
+- **The user's own repo**, through the InfraPilot GitHub App installed on it (connections.py).
+  Any valid plan can go there: workflows, Dockerfiles, CloudFormation templates, Kubernetes files.
+- **The team sample repo** (`GITHUB_SAMPLE_REPO`) for users who haven't connected GitHub. Only
+  GitHub Actions workflows go there, with the fine-grained token in SSM.
 
-Only what InfraPilot generated is written: the saved plan's workflow files under
-`.github/workflows/`, on a branch named after the chat reply. Asking twice for the same reply
-returns the pull request that's already open instead of opening another one.
+Only what InfraPilot generated is written, on a branch named after the chat reply. Asking twice
+for the same reply and repo returns the pull request that's already open.
 """
 
 from __future__ import annotations
@@ -34,6 +35,10 @@ INTENT = "cicd_github_actions"
 WORKFLOW_PATH = re.compile(r"\.github/workflows/[A-Za-z0-9._-]+\.ya?ml")
 MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# What may be written to a user's repo: everything our generators make, and nothing else.
+USER_PATH = re.compile(r"(\.github/workflows/[A-Za-z0-9._-]+\.ya?ml"
+                       r"|(infra|k8s)/[A-Za-z0-9._-]+\.(ya?ml|json)"
+                       r"|Dockerfile|\.dockerignore)")
 
 
 class PullRequestIn(BaseModel):
@@ -41,6 +46,8 @@ class PullRequestIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(min_length=1, max_length=64)
     message_id: str = Field(min_length=1, max_length=64)
+    repo: str | None = Field(None, max_length=140, description="owner/name of the user's own repo; "
+                             "none means the team sample repo")
 
 
 class PullRequestOut(BaseModel):
@@ -62,6 +69,10 @@ class GitHub:
 
     def __init__(self, token: str, urlopen=urllib.request.urlopen):
         self._token, self._urlopen = token, urlopen
+
+    @property
+    def token(self) -> str:
+        return self._token
 
     def call(self, method: str, path: str, body: dict | None = None):
         data = json.dumps(body).encode() if body is not None else None
@@ -95,9 +106,12 @@ def _body(plan) -> str:
 
 
 class PullRequestService:
-    def __init__(self, plans, repo: str | None, github: Callable[[], GitHub] | None):
-        """`github` builds the client on first use, so the token is read only when needed."""
+    def __init__(self, plans, repo: str | None, github: Callable[[], GitHub] | None,
+                 user_client: Callable[[str, str], GitHub | None] | None = None):
+        """`github` builds the sample repo's client on first use, so the token is read only when
+        needed. `user_client(user, repo)` gives a client for one of the user's own repos, or None."""
         self.plans, self.repo, self._github, self._client = plans, repo, github, None
+        self._user_client = user_client
 
     def _gh(self) -> GitHub:
         if not self.repo or self._github is None:
@@ -106,12 +120,20 @@ class PullRequestService:
             self._client = self._github()
         return self._client
 
-    def _plan(self, user: str, session_id: str, message_id: str):
+    def _plan(self, user: str, session_id: str, message_id: str, own_repo: bool = False):
         if not MESSAGE_ID.fullmatch(message_id):
             raise BadRequest("invalid message id")
         plan = self.plans.load(plan_key(user, session_id, message_id)) if self.plans else None
         if plan is None:
             raise NotFound("plan not found")
+        if own_repo:
+            if not plan.valid:
+                raise NotDeployableError("These files failed a check, so they can't be opened as a pull "
+                                         "request. Ask the chat to fix them first.")
+            files = [f for f in plan.files if USER_PATH.fullmatch(f.path)]
+            if not files or len(files) != len(plan.files):
+                raise NotDeployableError("This plan has files InfraPilot doesn't write to repos.")
+            return plan, files
         if plan.intent != INTENT:
             raise NotDeployableError("Only GitHub Actions workflows can be opened as a pull request.")
         if not plan.valid:
@@ -123,9 +145,21 @@ class PullRequestService:
                                      "repo doesn't take.")
         return plan, files
 
-    def open(self, user: str, session_id: str, message_id: str) -> PullRequestOut:
-        plan, files = self._plan(user, session_id, message_id)
-        gh, repo = self._gh(), self.repo
+    def _own(self, user: str, repo: str) -> GitHub:
+        if self._user_client is None:
+            raise Unavailable("the GitHub App isn't set up here")
+        try:
+            gh = self._user_client(user, repo) if REPO.fullmatch(repo) else None
+        except (GitHubError, OSError) as exc:
+            raise UpstreamError("GitHub didn't answer. Try again.") from exc
+        if gh is None:
+            raise BadRequest(f"InfraPilot isn't installed on {repo}. Add it to the app's repos on GitHub, "
+                             "then try again.")
+        return gh
+
+    def open(self, user: str, session_id: str, message_id: str, repo: str | None = None) -> PullRequestOut:
+        plan, files = self._plan(user, session_id, message_id, own_repo=bool(repo))
+        gh, repo = (self._own(user, repo), repo) if repo else (self._gh(), self.repo)
         branch = f"infrapilot/{message_id[:12]}"
         try:
             owner = repo.split("/")[0]
@@ -159,7 +193,8 @@ class PullRequestService:
         except GitHubError as exc:
             log.warning("pull request failed", extra={"status": exc.status, "error": str(exc)})
             if exc.status in (401, 403):
-                raise Unavailable("The GitHub token was refused. It may have expired.") from exc
+                raise Unavailable("GitHub refused InfraPilot's access to this repo. Check the app's "
+                                  "permissions on GitHub.") from exc
             raise UpstreamError("GitHub didn't accept the pull request. Try again.") from exc
         except OSError as exc:  # timeouts, DNS
             raise UpstreamError("GitHub didn't answer. Try again.") from exc

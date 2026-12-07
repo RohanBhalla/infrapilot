@@ -235,8 +235,24 @@ export interface PullRequest {
 
 /** Open a generated GitHub Actions workflow as a pull request in the team sample repo. */
 export const pullRequests = {
-  open: (sessionId: string, messageId: string) =>
-    post<PullRequest>("/pull-requests", { session_id: sessionId, message_id: messageId }),
+  open: (sessionId: string, messageId: string, repo?: string) =>
+    post<PullRequest>("/pull-requests", { session_id: sessionId, message_id: messageId, ...(repo ? { repo } : {}) }),
+};
+
+// Connections (GitHub App, later AWS) -------------------------------------------------------------
+
+export type GitHubConnection = { login: string; installations: { id: number; account: string }[] };
+
+export type Connections = { github: GitHubConnection | null; github_app: string | null };
+
+export type Repo = { full_name: string; private: boolean; default_branch: string; installation_id: number };
+
+export const connections = {
+  get: () => request<Connections>("/connections"),
+  startGitHub: () => post<{ install_url: string; authorize_url: string }>("/connections/github/start"),
+  finishGitHub: (code: string, state: string) => post<Connections>("/connections/github", { code, state }),
+  repos: () => request<Repo[]>("/connections/github/repos"),
+  disconnect: (kind: "github") => request<Connections>(`/connections/${kind}`, { method: "DELETE" }),
 };
 
 export const deploys = {

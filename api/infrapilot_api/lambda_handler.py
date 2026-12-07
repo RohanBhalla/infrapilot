@@ -9,6 +9,9 @@ INFRAPILOT_VALIDATOR_FUNCTION (the Lambda that runs the linters on generated fil
 REQUESTS_TABLE (deploy requests), SANDBOX_BOUNDARY_ARN (InfraPilotSandbox's permissions boundary),
 DEPLOY_STATE_MACHINE and TEARDOWN_STATE_MACHINE (the sandbox workflows), GITHUB_TOKEN_PARAM (SSM
 SecureString name) and GITHUB_SAMPLE_REPO (the repo workflows are opened in as pull requests).
+GITHUB_APP_ID, GITHUB_APP_CLIENT_ID, GITHUB_APP_SLUG, GITHUB_APP_KEY_PARAM and
+GITHUB_APP_SECRET_PARAM (SSM SecureString names) turn on the InfraPilot GitHub App: connecting
+GitHub, reading users' private repos and opening pull requests in their own repos.
 INFRAPILOT_CHAT_QUEUE (SQS URL) enables queued messages and the authenticated job status route.
 """
 
@@ -24,10 +27,12 @@ from aws_lambda_powertools.utilities import parameters
 from pydantic import ValidationError
 
 from .artifacts import S3PlanStore, S3SiteUploads
+from .connections import Connections, GitHubCallbackIn
 from .aws_deployer import StepFunctionsDeployer
 from .deploy_requests import DynamoRequestStore
 from .deploys import DeployRequestIn, DeployService, RejectIn
 from .dynamo import DynamoSessionStore
+from .github_app import GitHubApp
 from .github_pr import GitHub, PullRequestIn, PullRequestService, configured_repo
 from .message_jobs import MessageJobs
 from .rate_limit import RateLimited, RateLimiter
@@ -73,10 +78,19 @@ deploys = DeployService(DynamoRequestStore(os.environ["REQUESTS_TABLE"]), plans,
                         os.environ.get("SANDBOX_BOUNDARY_ARN", ""), S3SiteUploads(bucket) if bucket else None) \
     if os.environ.get("REQUESTS_TABLE") else None
 chat.deploys = deploys  # "delete my site" in the chat
+github_app = GitHubApp(
+    os.environ["GITHUB_APP_ID"], os.environ["GITHUB_APP_CLIENT_ID"], os.environ["GITHUB_APP_SLUG"],
+    lambda: parameters.get_parameter(os.environ["GITHUB_APP_KEY_PARAM"], decrypt=True),
+    lambda: parameters.get_parameter(os.environ["GITHUB_APP_SECRET_PARAM"], decrypt=True),
+) if os.environ.get("GITHUB_APP_ID") else None
+connections = Connections(chat.store.table, github_app)
+if github_app:
+    chat.repo_token = connections.token_for  # the chat can read the user's private repos
 pulls = PullRequestService(
     plans, configured_repo(os.environ.get("GITHUB_SAMPLE_REPO")),
     (lambda: GitHub(parameters.get_parameter(os.environ["GITHUB_TOKEN_PARAM"], decrypt=True)))
-    if os.environ.get("GITHUB_TOKEN_PARAM") else None)
+    if os.environ.get("GITHUB_TOKEN_PARAM") else None,
+    connections.client_for if github_app else None)
 
 
 def _deploys() -> DeployService:
@@ -199,7 +213,33 @@ def request_logs(request_id: str):
 def open_pull_request():
     body = PullRequestIn.model_validate_json(app.current_event.body or "")
     limits.hit(_user(), "pull_request")
-    return _json(201, pulls.open(_user(), body.session_id, body.message_id))
+    return _json(201, pulls.open(_user(), body.session_id, body.message_id, body.repo))
+
+
+@app.get("/connections")
+def read_connections():
+    return _json(200, connections.get(_user()))
+
+
+@app.post("/connections/github/start")
+def start_github():
+    return _json(200, connections.start_github(_user()))
+
+
+@app.post("/connections/github")
+def finish_github():
+    body = GitHubCallbackIn.model_validate_json(app.current_event.body or "")
+    return _json(200, connections.finish_github(_user(), body))
+
+
+@app.get("/connections/github/repos")
+def github_repos():
+    return _json(200, connections.repos(_user()))
+
+
+@app.delete("/connections/<kind>")
+def disconnect(kind: str):
+    return _json(200, connections.disconnect(_user(), kind))
 
 
 @logger.inject_lambda_context(clear_state=True)

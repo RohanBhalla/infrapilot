@@ -48,6 +48,12 @@ OPENAI_KEY_PARAM = "/infrapilot/openai-api-key"  # SecureString, created by hand
 # Fine-grained token that can write only to the sample repo (SecureString, created by hand).
 GITHUB_TOKEN_PARAM = "/infrapilot/github-token"
 GITHUB_SAMPLE_REPO = "RohanBhalla/infrapilot-sample-site"  # generated workflows are opened here as PRs
+# The InfraPilot GitHub App (github.com/apps/infrapilot-nyu). Its ID, client ID and name are public;
+# the private key and client secret are SecureStrings, created by hand (see infra/README.md).
+GITHUB_APP = {"GITHUB_APP_ID": "6105837", "GITHUB_APP_CLIENT_ID": "Iv23liYWYyMvnOAGOYwN",
+              "GITHUB_APP_SLUG": "infrapilot-nyu"}
+GITHUB_APP_KEY_PARAM = "/infrapilot/github-app-key"
+GITHUB_APP_SECRET_PARAM = "/infrapilot/github-app-client-secret"
 
 
 class ChatStack(Stack):
@@ -71,6 +77,10 @@ class ChatStack(Stack):
                 viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
             ),
             default_root_object="index.html",
+            # The app has one page; paths like /onboarding/github (GitHub's redirect) load it too.
+            error_responses=[cloudfront.ErrorResponse(http_status=code, response_http_status=200,
+                                                      response_page_path="/index.html", ttl=Duration.seconds(0))
+                             for code in (403, 404)],
             price_class=cloudfront.PriceClass.PRICE_CLASS_100,  # US/Europe edges only: cheapest
         )
         site_url = f"https://{site.distribution_domain_name}"
@@ -188,6 +198,9 @@ class ChatStack(Stack):
             "TEARDOWN_STATE_MACHINE": workflow.teardown.state_machine_arn,
             "GITHUB_TOKEN_PARAM": GITHUB_TOKEN_PARAM,
             "GITHUB_SAMPLE_REPO": GITHUB_SAMPLE_REPO,
+            **GITHUB_APP,
+            "GITHUB_APP_KEY_PARAM": GITHUB_APP_KEY_PARAM,
+            "GITHUB_APP_SECRET_PARAM": GITHUB_APP_SECRET_PARAM,
             "POWERTOOLS_SERVICE_NAME": "infrapilot-chat",
         }
         chat_fn = lambda_.Function(
@@ -247,7 +260,7 @@ class ChatStack(Stack):
         requests.grant(chat_fn, "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
                        "dynamodb:DeleteItem", "dynamodb:Query")
         sessions.grant(worker, "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem",
-                       "dynamodb:BatchWriteItem")
+                       "dynamodb:BatchWriteItem", "dynamodb:GetItem")  # GetItem: the user's GitHub connection
         artifacts.grant_put(worker, "plans/*")
         artifacts.grant_put(worker, "message-jobs/*")
         # The existing "delete my sandbox" chat flow now runs in the worker.
@@ -256,15 +269,16 @@ class ChatStack(Stack):
         validator.grant_invoke(worker)
         worker.add_to_role_policy(iam.PolicyStatement(
             actions=["ssm:GetParameter"],
-            resources=[self.format_arn(service="ssm", resource="parameter",
-                                       resource_name=OPENAI_KEY_PARAM.lstrip("/"))]))
+            resources=[self.format_arn(service="ssm", resource="parameter", resource_name=name.lstrip("/"))
+                       # the app key: the chat reads users' private repos they installed the app on
+                       for name in (OPENAI_KEY_PARAM, GITHUB_APP_KEY_PARAM)]))
         worker.add_to_role_policy(iam.PolicyStatement(actions=["bedrock:Retrieve"],
                                                        resources=[knowledge_base_arn]))
 
         chat_fn.add_to_role_policy(iam.PolicyStatement(
             actions=["ssm:GetParameter"],
-            resources=[self.format_arn(service="ssm", resource="parameter",
-                                       resource_name=GITHUB_TOKEN_PARAM.lstrip("/"))]))
+            resources=[self.format_arn(service="ssm", resource="parameter", resource_name=name.lstrip("/"))
+                       for name in (GITHUB_TOKEN_PARAM, GITHUB_APP_KEY_PARAM, GITHUB_APP_SECRET_PARAM)]))
 
         # API: Cognito checks the token before the Lambda runs; /health stays open.
         api = apigw.HttpApi(
@@ -272,7 +286,7 @@ class ChatStack(Stack):
             cors_preflight=apigw.CorsPreflightOptions(
                 allow_origins=[site_url, LOCAL_DEV],
                 allow_methods=[apigw.CorsHttpMethod.GET, apigw.CorsHttpMethod.POST,
-                               apigw.CorsHttpMethod.OPTIONS],
+                               apigw.CorsHttpMethod.DELETE, apigw.CorsHttpMethod.OPTIONS],
                 allow_headers=["Authorization", "Content-Type"],
                 max_age=Duration.hours(1),
             ),
@@ -298,7 +312,12 @@ class ChatStack(Stack):
                              ("/requests/{request_id}/upload/check", apigw.HttpMethod.POST),
                              ("/requests/{request_id}/teardown", apigw.HttpMethod.POST),
                              ("/requests/{request_id}/logs", apigw.HttpMethod.GET),
-                             ("/pull-requests", apigw.HttpMethod.POST)]:
+                             ("/pull-requests", apigw.HttpMethod.POST),
+                             ("/connections", apigw.HttpMethod.GET),
+                             ("/connections/github/start", apigw.HttpMethod.POST),
+                             ("/connections/github", apigw.HttpMethod.POST),
+                             ("/connections/github/repos", apigw.HttpMethod.GET),
+                             ("/connections/{kind}", apigw.HttpMethod.DELETE)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
 
         # Alarms, email alerts, a monthly budget and a dashboard (monitoring.py). The chat alarms

@@ -67,6 +67,11 @@ def test_session_routes_need_cognito_and_health_does_not(built):
         "GET /sessions/{session_id}": "JWT",
         "POST /sessions/{session_id}/messages": "JWT",
         "GET /sessions/{session_id}/jobs/{job_id}": "JWT",
+        "GET /connections": "JWT",
+        "POST /connections/github/start": "JWT",
+        "POST /connections/github": "JWT",
+        "GET /connections/github/repos": "JWT",
+        "DELETE /connections/{kind}": "JWT",
         "POST /requests": "JWT",
         "GET /requests": "JWT",
         "GET /requests/{request_id}": "JWT",
@@ -252,3 +257,22 @@ def test_chat_messages_go_through_a_queue_with_a_dead_letter_queue(built):
     api = next(f["Properties"] for f in t.find_resources("AWS::Lambda::Function").values()
                if f["Properties"].get("Handler") == "infrapilot_api.lambda_handler.lambda_handler")
     assert "INFRAPILOT_CHAT_QUEUE" in api["Environment"]["Variables"]
+
+
+def test_github_app_secrets_are_read_from_ssm_and_never_in_the_environment(built):
+    _, t = built
+    statements = [s for p in t.find_resources("AWS::IAM::Policy").values()
+                  for s in p["Properties"]["PolicyDocument"]["Statement"]]
+    ssm = str([s["Resource"] for s in statements if s["Action"] == "ssm:GetParameter"])
+    assert "parameter/infrapilot/github-app-key" in ssm and "parameter/infrapilot/github-app-client-secret" in ssm
+    for f in t.find_resources("AWS::Lambda::Function").values():
+        env = f["Properties"].get("Environment", {}).get("Variables", {})
+        assert "BEGIN" not in str(env) and "GITHUB_APP_SECRET" not in str(env).replace("GITHUB_APP_SECRET_PARAM", "")
+
+
+def test_the_website_serves_the_app_for_any_path(built):
+    _, t = built
+    dist = next(iter(t.find_resources("AWS::CloudFront::Distribution").values()))["Properties"]
+    pages = {e["ErrorCode"]: (e["ResponseCode"], e["ResponsePagePath"])
+             for e in dist["DistributionConfig"]["CustomErrorResponses"]}
+    assert pages == {403: (200, "/index.html"), 404: (200, "/index.html")}

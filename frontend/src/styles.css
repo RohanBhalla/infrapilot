@@ -995,3 +995,94 @@ h1 {
     padding: 0 18px 12px;
   }
 }
+
+/* Setup (onboarding) ------------------------------------------------------------------------ */
+
+.setup {
+  display: grid;
+  gap: 16px;
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.setup-steps {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup-step {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid #dbe4e6;
+  border-radius: 12px;
+  background: white;
+}
+
+.setup-step h3 {
+  margin: 2px 0 6px;
+  font-size: 15px;
+}
+
+.setup-step p {
+  margin: 0 0 10px;
+  color: #4b5d66;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.setup-step-number {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #eef3f4;
+  color: #4b5d66;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.setup-step-done .setup-step-number {
+  background: var(--teal-dark);
+  color: white;
+}
+
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.setup-select {
+  max-width: 100%;
+  margin-bottom: 10px;
+  padding: 6px 8px;
+  border: 1px solid #cfdcdc;
+  border-radius: 8px;
+  background: white;
+  font: inherit;
+  font-size: 13px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--teal-dark);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-button:disabled {
+  color: #9aa9ae;
+  cursor: default;
+}

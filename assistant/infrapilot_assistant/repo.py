@@ -19,6 +19,7 @@ import logging
 import re
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Callable
@@ -193,15 +194,19 @@ class RepoUnreadable(Exception):
 
 
 class GitHubReader:
-    """Reads public repos: one GitHub API call to list the top level, then raw files."""
+    """Reads a repo: one GitHub API call to list the top level, then a few small files.
+
+    Without a token only public repos work (raw.githubusercontent.com). With an installation token
+    from the InfraPilot GitHub App, files come through the API instead, so private repos the user
+    installed the app on work too."""
 
     def __init__(self, token: str | None = None, timeout: float = TIMEOUT_S, urlopen=urllib.request.urlopen):
         self.token, self.timeout, self._urlopen = token, timeout, urlopen
 
-    def _get(self, url: str, api: bool = False, method: str = "GET") -> bytes | None:
+    def _get(self, url: str, api: bool = False, method: str = "GET", raw: bool = False) -> bytes | None:
         headers = {"User-Agent": "infrapilot"}
         if api:
-            headers["Accept"] = "application/vnd.github+json"
+            headers["Accept"] = "application/vnd.github.raw" if raw else "application/vnd.github+json"
             if self.token:
                 headers["Authorization"] = f"Bearer {self.token}"
         try:
@@ -238,6 +243,10 @@ class GitHubReader:
         return names
 
     def _raw(self, ref: RepoRef, path: str, method: str = "GET") -> bytes | None:
+        if self.token:  # through the API, so private repos work
+            query = "" if ref.ref == "HEAD" else f"?ref={urllib.parse.quote(ref.ref)}"
+            return self._get(f"https://api.github.com/repos/{ref.owner}/{ref.name}/contents/{path}{query}",
+                             api=True, method=method, raw=True)
         return self._get(f"https://raw.githubusercontent.com/{ref.owner}/{ref.name}/{ref.ref}/{path}",
                          method=method)
 

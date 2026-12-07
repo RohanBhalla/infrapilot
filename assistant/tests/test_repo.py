@@ -181,3 +181,24 @@ def test_assistant_reads_each_linked_repo_once():
     assert reader.reads == 1
     a.handle("this one: github.com/acme/other", st)
     assert reader.reads == 2 and st.repo["repo"] == "github.com/acme/other"
+
+
+def test_with_an_app_token_private_repos_are_read_through_the_api():
+    files = {"package.json": pkg(react="19", vite="7"), "Dockerfile": "FROM node\nEXPOSE 8080\n"}
+    seen = []
+
+    def urlopen(req, timeout):
+        url = req.full_url
+        seen.append((url, req.get_header("Authorization"), req.get_header("Accept")))
+        assert url.startswith("https://api.github.com/repos/me/secret/")  # never raw.githubusercontent.com
+        if url.endswith("/git/trees/HEAD"):
+            return FakeResp(json.dumps({"tree": [{"path": n} for n in files]}).encode())
+        path = url.split("/contents/", 1)[1]
+        if path not in files:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return FakeResp(files[path].encode())
+
+    out = GitHubReader("inst-token", urlopen=urlopen).read(RepoRef("me", "secret"))
+    assert out["error"] is None and out["facts"]["app_port"] == 8080 and out["facts"]["site_dir"] == "dist"
+    assert all(auth == "Bearer inst-token" for _, auth, _ in seen)
+    assert any(accept == "application/vnd.github.raw" for _, _, accept in seen)
