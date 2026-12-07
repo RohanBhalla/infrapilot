@@ -131,8 +131,10 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [loadingSession, setLoadingSession] = useState(true);
   const [sending, setSending] = useState(false);
+  const [pendingMessage, setPendingMessage] = useState<ChatMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const transcriptRef = useRef<HTMLElement>(null);
+  const sendIdRef = useRef(0);
   const [view, setView] = useState<"chat" | "deploys">("chat");
   const [plans, setPlans] = useState<Record<string, Plan>>({});
   const [requests, setRequests] = useState<DeployRequest[]>([]);
@@ -250,25 +252,32 @@ export default function App() {
 
     setSending(true);
     setError(null);
+    const sendId = ++sendIdRef.current;
+    const userMessage: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: "user",
+      content,
+      created_at: new Date().toISOString(),
+      citations: [],
+    };
+    setPendingMessage(userMessage);
     try {
       const reply = await sendMessage(sessionId, content);
-      const userMessage: ChatMessage = {
-        id: `user-${Date.now()}`,
-        role: "user",
-        content,
-        created_at: new Date().toISOString(),
-        citations: [],
-      };
+      if (sendId !== sendIdRef.current) return false;
       setMessages((current) => [...current, userMessage, reply.message]);
       setLatestReply(reply);
       if (reply.plan) setPlans((current) => ({ ...current, [reply.message.id]: reply.plan as Plan }));
       if (reply.type === "teardown") void loadRequests(); // the card starts showing the teardown
       return true;
     } catch (err) {
+      if (sendId !== sendIdRef.current) return false;
       setError(err instanceof Error ? err.message : "Your message could not be sent.");
       return false;
     } finally {
-      setSending(false);
+      if (sendId === sendIdRef.current) {
+        setPendingMessage(null);
+        setSending(false);
+      }
     }
   }
 
@@ -289,6 +298,10 @@ export default function App() {
   async function handleSignOut() {
     try {
       await beginSignOut();
+      sendIdRef.current += 1;
+      setPendingMessage(null);
+      setSending(false);
+      setDraft("");
       window.sessionStorage.removeItem(SESSION_KEY);
       setSessionId(null);
       setMessages([]);
@@ -388,7 +401,7 @@ export default function App() {
             </div>
           ) : loadingSession ? (
             <div className="system-note">Starting your chat…</div>
-          ) : messages.length === 0 ? (
+          ) : messages.length === 0 && !sending ? (
             <div className="welcome-card">
               <div className="welcome-icon" aria-hidden="true">✦</div>
               <h2>Hi, I’m InfraPilot.</h2>
@@ -429,10 +442,11 @@ export default function App() {
               </ChatBubble>
             ))
           )}
+          {pendingMessage && <ChatBubble message={pendingMessage} />}
           {sending && (
             <div className="assistant-loading" role="status">
               <span className="typing-dots"><i /><i /><i /></span>
-              <span>InfraPilot is thinking…</span>
+              <span>Working on your request… This may take a few minutes.</span>
             </div>
           )}
         </section>
@@ -464,7 +478,7 @@ export default function App() {
             <div className="composer-footer">
               <span>Enter to send · Shift + Enter for a new line</span>
               <button className="send-button" type="submit" disabled={!ready || sending || !draft.trim()}>
-                {sending ? "Sending…" : "Send"}
+                {sending ? "Working…" : "Send"}
                 <span aria-hidden="true">↑</span>
               </button>
             </div>

@@ -22,7 +22,7 @@ BUDGET_ALERTS = [("ACTUAL", 50), ("ACTUAL", 80), ("ACTUAL", 100), ("FORECASTED",
 
 class Monitoring(Construct):
     def __init__(self, scope: Construct, construct_id: str, *, chat_fn, validator, ops, janitor,
-                 deploy, teardown, api) -> None:
+                 deploy, teardown, api, worker=None) -> None:
         super().__init__(scope, construct_id)
         stack = Stack.of(self)
         email = stack.node.try_get_context("alertEmail")
@@ -36,6 +36,16 @@ class Monitoring(Construct):
                 "No alertEmail set, so the alarms have nowhere to send email and no budget is created. "
                 "Deploy with -c alertEmail=you@example.com.")
 
+        # Chat runs in two functions: the API (short requests) and the background worker (each message).
+        # One alarm watches both, so we stay within the free 10 alarms.
+        chat_fns = [chat_fn] + ([worker] if worker else [])
+
+        def total(name: str, metrics: list) -> cw.IMetric:
+            if len(metrics) == 1:
+                return metrics[0]
+            return cw.MathExpression(expression="+".join(f"m{i}" for i in range(len(metrics))), label=name,
+                                     using_metrics={f"m{i}": m for i, m in enumerate(metrics)}, period=FIVE_MIN)
+
         def alarm(name: str, metric: cw.IMetric, threshold: float, what: str) -> cw.Alarm:
             a = cw.Alarm(self, name, metric=metric, threshold=threshold, evaluation_periods=1,
                          comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
@@ -46,8 +56,8 @@ class Monitoring(Construct):
 
         # Reliability: a function crashed or timed out, or a sandbox workflow failed. The chat and the
         # validator need 3 in 5 minutes, so one blip doesn't email anyone; the rest alarm on the first.
-        alarm("ChatErrors", chat_fn.metric_errors(period=FIVE_MIN), 3,
-              "the chat Lambda crashed or timed out 3+ times in 5 minutes")
+        alarm("ChatErrors", total("Chat errors", [f.metric_errors(period=FIVE_MIN) for f in chat_fns]), 3,
+              "the chat Lambdas (API or worker) failed or timed out 3+ times in 5 minutes")
         alarm("ValidatorErrors", validator.metric_errors(period=FIVE_MIN), 3,
               "the file checker failed 3+ times in 5 minutes")
         alarm("OpsErrors", ops.metric_errors(period=FIVE_MIN), 1, "the sandbox ops Lambda failed")
@@ -61,8 +71,8 @@ class Monitoring(Construct):
               "the API returned 5+ server errors (5xx) in 5 minutes")
 
         # Scalability: the account runs at most 10 Lambdas at once, so a throttle means a user was turned away.
-        alarm("ChatThrottled", chat_fn.metric_throttles(period=FIVE_MIN), 1,
-              "the chat Lambda was throttled (it hit the account's concurrency limit)")
+        alarm("ChatThrottled", total("Chat throttles", [f.metric_throttles(period=FIVE_MIN) for f in chat_fns]), 1,
+              "a chat Lambda (API or worker) was throttled (it hit the account's concurrency limit)")
 
         # Latency: the slowest 5% of API replies take over 20 s (API Gateway's hard limit is 30 s).
         alarm("ApiSlow", api.metric_latency(period=FIVE_MIN, statistic="p95"), 20_000,
@@ -94,9 +104,10 @@ class Monitoring(Construct):
                                  api.metric_latency(period=FIVE_MIN, statistic="p95")]),
         )
         dash.add_widgets(
-            cw.GraphWidget(title="Chat Lambda: copies running at once, and throttles",
-                           left=[chat_fn.metric("ConcurrentExecutions", statistic="Maximum", period=FIVE_MIN),
-                                 chat_fn.metric_throttles(period=FIVE_MIN)]),
+            cw.GraphWidget(title="Chat Lambdas: copies running at once, and throttles",
+                           left=[m for f in chat_fns for m in (
+                               f.metric("ConcurrentExecutions", statistic="Maximum", period=FIVE_MIN),
+                               f.metric_throttles(period=FIVE_MIN))]),
             cw.GraphWidget(title="Errors by function",
-                           left=[f.metric_errors(period=FIVE_MIN) for f in (chat_fn, validator, ops, janitor)]),
+                           left=[f.metric_errors(period=FIVE_MIN) for f in (*chat_fns, validator, ops, janitor)]),
         )
