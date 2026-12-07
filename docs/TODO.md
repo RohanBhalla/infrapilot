@@ -13,7 +13,7 @@ user's own AWS account, real deploys there (S3, sites, SQS, OpenSearch), and rat
 queues so it scales. One PR per step, each deployed and tested before the next.
 
 - [x] 1. Chat queue and rate limits: messages go through SQS (at most 3 workers at once, a dead-letter queue and its alarm); per-user limits of 20 messages per 5 minutes, 200 a day, 10 deploys and 10 PRs a day (429 with Retry-After) (#40)
-- [ ] 2. GitHub App: install it on your repos during onboarding; read private repos; open PRs in your own repo
+- [x] 2. GitHub App: a Setup page installs it on your repos (checked with GitHub's user sign-in and a one-time state value); the chat reads private repos you chose; pull requests go to your own repo, with any generated file (#41)
 - [ ] 3. Connect AWS: a one-click CloudFormation stack creates a limited role in your account (with your own external ID); InfraPilot checks it
 - [ ] 4. Deploy to your account: change set preview → approve → deploy; "My resources" with outputs and Delete
 - [ ] 5. New services and actions: S3 bucket, SQS queue, OpenSearch cluster; upload a file to a bucket, send a test message

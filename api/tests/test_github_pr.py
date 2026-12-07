@@ -9,7 +9,7 @@ import pytest
 from infrapilot_api.artifacts import InMemoryPlanStore
 from infrapilot_api.deploys import NotDeployableError
 from infrapilot_api.github_pr import GitHubError, PullRequestService
-from infrapilot_api.service import NotFound, Unavailable, UpstreamError
+from infrapilot_api.service import BadRequest, NotFound, Unavailable, UpstreamError
 from infrapilot_assistant.plan import Plan, PlanFile, Validation
 
 REPO = "team/sample"
@@ -105,7 +105,7 @@ def test_only_passing_workflow_only_plans_are_opened(p):
 
 def test_refused_token_and_github_errors():
     svc, _ = service(plan(), FakeGitHub(fail={("GET", f"/repos/{REPO}/pulls"): 401}))
-    with pytest.raises(Unavailable, match="token"):
+    with pytest.raises(Unavailable, match="refused"):
         svc.open("u1", "s1", MID)
     svc, _ = service(plan(), FakeGitHub(fail={("POST", f"/repos/{REPO}/pulls"): 422}))
     with pytest.raises(UpstreamError):
@@ -126,3 +126,57 @@ def test_local_app_route_without_a_token_says_not_set_up(monkeypatch):
     client, sid, mid = ready_reply(CI)
     r = client.post("/pull-requests", json={"session_id": sid, "message_id": mid})
     assert r.status_code == 503
+
+
+# The user's own repo, through the GitHub App ------------------------------------------------
+
+def own(p, allowed=("me/app",)):
+    plans = InMemoryPlanStore()
+    plans.save("u1", "s1", MID, p)
+    gh = FakeGitHub()
+    asked = []
+
+    def user_client(user, repo):
+        asked.append((user, repo))
+        return gh if repo in allowed else None
+
+    return PullRequestService(plans, REPO, None, user_client), gh, asked
+
+
+def container_plan():
+    return plan(intent="containerize", files=[
+        PlanFile(path="Dockerfile", content="FROM node\n"), PlanFile(path=".dockerignore", content="node_modules\n"),
+        PlanFile(path="infra/container.yaml", content="Resources: {}\n"),
+        PlanFile(path=".github/workflows/deploy-container.yml", content="name: d\n")])
+
+
+def test_any_valid_plan_can_go_to_the_users_own_repo(monkeypatch):
+    import test_github_pr as me
+
+    monkeypatch.setattr(me, "REPO", "me/app")  # the fake answers for this repo
+    svc, gh, asked = own(container_plan())
+    out = svc.open("u1", "s1", MID, "me/app")
+    assert out.repo == "me/app" and asked == [("u1", "me/app")]
+    assert {p.split("/contents/")[1] for p in gh.files} == {
+        "Dockerfile", ".dockerignore", "infra/container.yaml", ".github/workflows/deploy-container.yml"}
+
+
+def test_a_repo_without_the_app_is_refused():
+    svc, gh, _ = own(container_plan(), allowed=())
+    with pytest.raises(BadRequest, match="isn't installed on someone/else"):
+        svc.open("u1", "s1", MID, "someone/else")
+    assert gh.calls == []
+
+
+def test_files_outside_the_known_folders_are_never_written_to_a_users_repo():
+    p = plan(intent="containerize", files=[PlanFile(path="src/evil.js", content="x")])
+    svc, gh, _ = own(p)
+    with pytest.raises(NotDeployableError):
+        svc.open("u1", "s1", MID, "me/app")
+    assert gh.calls == []
+
+
+def test_a_failed_check_blocks_the_pull_request_to_a_users_repo_too():
+    svc, gh, _ = own(plan(status="fail"))
+    with pytest.raises(NotDeployableError):
+        svc.open("u1", "s1", MID, "me/app")

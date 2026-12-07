@@ -3,7 +3,8 @@
 // automatic deletion, and the history of the user's deploys.
 import { useEffect, useRef, useState } from "react";
 import { MOVING_STATUSES, deploys, pullRequests } from "./api";
-import type { ChatMessage, DeployRequest, Plan, PullRequest, RequestStatus, StackEvent } from "./api";
+import type { ChatMessage, DeployRequest, Plan, PullRequest, Repo, RequestStatus, StackEvent } from "./api";
+import { saveRepo, savedRepo } from "./onboarding";
 
 const POLL_MS = 2000;
 
@@ -402,16 +403,32 @@ export function DeployPanel({ sessionId, message: reply, plan, request, onChange
 }
 
 /** Under a reply with a workflow: "Open a pull request", then a link to it. */
-export function PullRequestPanel({ sessionId, message: reply }: { sessionId: string; message: ChatMessage }) {
+export function PullRequestPanel({
+  sessionId,
+  message: reply,
+  repos,
+  sampleAllowed,
+}: {
+  sessionId: string;
+  message: ChatMessage;
+  repos: Repo[];
+  sampleAllowed: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [pr, setPr] = useState<PullRequest | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const saved = savedRepo();
+  const [repo, setRepo] = useState<string>(() =>
+    repos.some((r) => r.full_name === saved) ? saved! : repos[0]?.full_name ?? "",
+  );
+  const own = repos.length > 0 && repo !== "";
 
   async function open() {
     setBusy(true);
     setError(null);
     try {
-      setPr(await pullRequests.open(sessionId, reply.id));
+      setPr(await pullRequests.open(sessionId, reply.id, own ? repo : undefined));
+      if (own) saveRepo(repo);
     } catch (err) {
       setError(message(err, "Couldn't open the pull request."));
     } finally {
@@ -430,10 +447,21 @@ export function PullRequestPanel({ sessionId, message: reply }: { sessionId: str
         </p>
       ) : (
         <div className="deploy-start">
+          {repos.length > 0 && (
+            <select className="setup-select" value={repo} aria-label="Repository for the pull request"
+                    onChange={(e) => setRepo(e.target.value)}>
+              {repos.map((r) => (
+                <option key={r.full_name} value={r.full_name}>{r.full_name}</option>
+              ))}
+              {sampleAllowed && <option value="">Team sample repo</option>}
+            </select>
+          )}
           <button className="auth-button" type="button" disabled={busy} onClick={() => void open()}>
             {busy ? "Opening the pull request…" : "Open a pull request"}
           </button>
-          <span className="deploy-muted">Adds this workflow to the team sample repo</span>
+          <span className="deploy-muted">
+            {own ? `Adds these files to ${repo} on a new branch` : "Adds this workflow to the team sample repo"}
+          </span>
         </div>
       )}
       {error && <p className="deploy-inline-error">{error}</p>}
