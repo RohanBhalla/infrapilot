@@ -267,7 +267,9 @@ class Assistant:
     def __init__(self, classifier, versions=None, repos=None):
         self.classifier, self.versions, self.repos = classifier, versions, repos  # repos: GitHubReader
 
-    def handle(self, message: str, state: DialogState, history=()) -> Turn:
+    def handle(self, message: str, state: DialogState, history=(), repos=None) -> Turn:
+        """`repos` overrides the reader for this message (a token for the user's private repo)."""
+        repos = repos or self.repos
         if state.teardown_id:  # we just asked "delete your sandbox?"
             answer = _teardown_answer(message)
             if answer:
@@ -275,10 +277,10 @@ class Assistant:
                             standalone_question=message, state=state)
             state.teardown_id = None  # something else: keep the sandbox, handle the message as usual
         repo = None
-        ref = find_repo(message) if self.repos else None
+        ref = find_repo(message) if repos else None
         last = state.repo or {}
         if ref and (last.get("repo") != ref.label or last.get("error")):  # read once, unless it failed
-            repo = self.repos.read(ref)
+            repo = repos.read(ref)
         try:
             c = self.classifier.classify(message, state, history)
         except Exception as exc:  # classifier down: still answer it as a plain question

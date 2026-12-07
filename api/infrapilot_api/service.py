@@ -58,8 +58,11 @@ class ChatService:
     a session (and a Lambda cold start) doesn't need the OpenAI key or the search backend."""
 
     def __init__(self, store: SessionStore, make_answers: Callable[[], object],
-                 make_assistant: Callable[[object], object], plans=None, deploys=None):
+                 make_assistant: Callable[[object], object], plans=None, deploys=None,
+                 repo_token: Callable[[str, str], str | None] | None = None):
         self.store, self.plans = store, plans  # plans: S3PlanStore on AWS, None locally
+        # repo_token(user, "owner/name"): a GitHub App token when the user installed it on that repo
+        self.repo_token = repo_token
         self.deploys = deploys  # DeployService: "delete my site" from the chat (step 8)
         self._make_answers, self._make_assistant = make_answers, make_assistant
         self._answers = self._assistant = None
@@ -72,6 +75,16 @@ class ChatService:
                 self._assistant = self._make_assistant(self._answers.llm)
         except Exception as exc:  # e.g. missing OpenAI key or vector index
             raise Unavailable(f"answer service unavailable: {exc}") from exc
+
+    def _reader(self, user: str, message: str):
+        """A repo reader with the user's GitHub App token, when the message links one of their repos."""
+        if self.repo_token is None:
+            return None
+        from infrapilot_assistant.repo import GitHubReader, find_repo
+
+        ref = find_repo(message)
+        token = self.repo_token(user, f"{ref.owner}/{ref.name}") if ref else None
+        return GitHubReader(token) if token else None
 
     def create_session(self, user: str) -> Session:
         return self.store.create(user)
@@ -92,7 +105,7 @@ class ChatService:
         answers, assistant = self._answers, self._assistant
         started = time.monotonic()
 
-        turn = assistant.handle(body.content, session.dialog, session.messages)
+        turn = assistant.handle(body.content, session.dialog, session.messages, self._reader(user, body.content))
         model, spent, citations, refused, text = None, turn.cost_usd, [], None, turn.message
         if turn.type == "answer":
             filters = body.filters.model_dump(exclude_none=True) if body.filters else None

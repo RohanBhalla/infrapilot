@@ -53,7 +53,26 @@ with Contents, Pull requests and Workflows set to read and write, stored the sam
 ```bash
 read -s "TOKEN?GitHub token: " && aws ssm put-parameter --region us-east-1 \
   --name /infrapilot/github-token --type SecureString --value "$TOKEN" && unset TOKEN
-``` Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
+```
+
+Users connect their own repos through the InfraPilot GitHub App
+([github.com/apps/infrapilot-nyu](https://github.com/apps/infrapilot-nyu)). Its ID, client ID and
+name are in `chat_stack.py`. The app was registered with:
+
+- Callback URL `https://<site>/onboarding/github`, with "Request user authorization (OAuth) during installation" on, and user tokens set to expire
+- Webhook off
+- Repository permissions: Contents, Pull requests and Workflows read and write (Metadata read)
+
+Its private key and client secret go in SSM:
+
+```bash
+aws ssm put-parameter --region us-east-1 --name /infrapilot/github-app-key --type SecureString \
+  --value file:///path/to/the-app.private-key.pem
+read -s "SECRET?Client secret: " && aws ssm put-parameter --region us-east-1 \
+  --name /infrapilot/github-app-client-secret --type SecureString --value "$SECRET" && unset SECRET
+```
+
+Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
 deploys with:
 
 ```bash
