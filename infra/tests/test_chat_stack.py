@@ -276,3 +276,15 @@ def test_the_website_serves_the_app_for_any_path(built):
     pages = {e["ErrorCode"]: (e["ResponseCode"], e["ResponsePagePath"])
              for e in dist["DistributionConfig"]["CustomErrorResponses"]}
     assert pages == {403: (200, "/index.html"), 404: (200, "/index.html")}
+
+
+def test_the_api_can_use_up_github_state_values_and_disconnect(built):
+    """connections.py deletes items in the sessions table; moto doesn't check IAM, so check it here."""
+    _, t = built
+    api_role = next(f["Properties"]["Role"]["Fn::GetAtt"][0] for f in t.find_resources("AWS::Lambda::Function").values()
+                    if f["Properties"].get("Handler") == "infrapilot_api.lambda_handler.lambda_handler")
+    policy = next(p["Properties"] for p in t.find_resources("AWS::IAM::Policy").values()
+                  if {"Ref": api_role} in p["Properties"]["Roles"])
+    sessions = [s for s in policy["PolicyDocument"]["Statement"] if "Sessions" in str(s["Resource"])]
+    actions = {a for s in sessions for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
+    assert {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"} <= actions
