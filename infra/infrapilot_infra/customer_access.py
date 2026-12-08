@@ -30,6 +30,9 @@ DEPLOY_ROLE = "InfraPilotDeploy"
 BOUNDARY = "InfraPilotBoundary"
 STACK_NAME = "InfraPilotAccess"  # what the quick-create link names the stack
 TEMPLATE_KEY = "onboarding/infrapilot-access.json"
+# Bump when the template changes, so users can tell whether their stack needs an update.
+# 2: running an approved change set no longer requires the role condition AWS doesn't support there.
+TEMPLATE_VERSION = "2"
 
 
 class CustomerAccessStack(Stack):
@@ -147,11 +150,13 @@ class CustomerAccessStack(Stack):
             assumed_by=iam.AccountPrincipal(infrapilot_account).with_conditions(
                 {"StringEquals": {"sts:ExternalId": external_id.value_as_string}}))
         access.add_managed_policy(iam.ManagedPolicy(self, "AccessPolicy", statements=[
-            # Changes happen only as change sets on infrapilot-* stacks, run by the deploy role.
-            iam.PolicyStatement(actions=["cloudformation:CreateChangeSet", "cloudformation:ExecuteChangeSet",
-                                         "cloudformation:DeleteStack"],
+            # Changes happen only as change sets on infrapilot-* stacks, run by the deploy role. Running
+            # an approved change set has no role to check (AWS doesn't offer that condition there); the
+            # change set itself was made with the deploy role.
+            iam.PolicyStatement(actions=["cloudformation:CreateChangeSet", "cloudformation:DeleteStack"],
                                 resources=stacks, conditions=uses_deploy_role),
-            iam.PolicyStatement(actions=["cloudformation:DescribeChangeSet", "cloudformation:DeleteChangeSet",
+            iam.PolicyStatement(actions=["cloudformation:ExecuteChangeSet",
+                                         "cloudformation:DescribeChangeSet", "cloudformation:DeleteChangeSet",
                                          "cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents",
                                          "cloudformation:DescribeStackResource", "cloudformation:DescribeStackResources",
                                          "cloudformation:ListStackResources", "cloudformation:GetTemplate"],
@@ -161,7 +166,8 @@ class CustomerAccessStack(Stack):
             iam.PolicyStatement(actions=["iam:PassRole"], resources=[deploy.role_arn],
                                 conditions={"StringEquals": {"iam:PassedToService": "cloudformation.amazonaws.com"}}),
             # Actions: put files in a bucket (and a site's files), empty a bucket before deleting it.
-            iam.PolicyStatement(actions=["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"],
+            iam.PolicyStatement(actions=["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket",
+                                         "s3:ListBucketVersions", "s3:DeleteObjectVersion"],
                                 resources=[f"arn:{p}:s3:::{name}", f"arn:{p}:s3:::{name}/*"]),
             iam.PolicyStatement(actions=["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"],
                                 resources=[f"arn:{p}:sqs:{r}:{a}:{name}"]),
@@ -174,6 +180,7 @@ class CustomerAccessStack(Stack):
 
         CfnOutput(self, "RoleArn", value=access.role_arn,
                   description="Paste this into InfraPilot's Setup page to finish connecting")
+        CfnOutput(self, "Version", value=TEMPLATE_VERSION, description="InfraPilot access template version")
 
 
 def customer_access_template(infrapilot_account: str) -> dict:

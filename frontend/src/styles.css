@@ -1118,3 +1118,32 @@ a.copy-button {
   font: inherit;
   font-size: 12px;
 }
+
+.deploy-changes {
+  width: 100%;
+  margin: 6px 0 10px;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.deploy-changes th,
+.deploy-changes td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #e3eaec;
+  text-align: left;
+}
+
+.deploy-changes th {
+  color: #4b5d66;
+  font-weight: 600;
+}
+
+.deploy-change-add td:first-child { color: #1f7a4d; font-weight: 600; }
+.deploy-change-modify td:first-child { color: #9a6700; font-weight: 600; }
+.deploy-change-remove td:first-child { color: #b42318; font-weight: 600; }
+
+.deploy-status-previewing,
+.deploy-status-review {
+  background: #fff6e0;
+  color: #9a6700;
+}

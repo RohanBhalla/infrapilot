@@ -16,6 +16,7 @@ import io
 import json
 import time
 import zipfile
+from typing import Callable
 
 from infrapilot_assistant.sandbox import Bundle
 
@@ -74,26 +75,55 @@ class StepFunctionsDeployer:
         return None
 
     def logs(self, req: DeployRequest, after: str | None) -> Logs:
-        """Stack events newer than `after`, oldest first. Events come newest first, so read pages
-        until we reach the last one already shown (a deploy has a few dozen at most)."""
-        events, kwargs = [], {"StackName": req.stack_id or req.stack_name}
-        try:
-            while True:
-                page = self.cfn.describe_stack_events(**kwargs)
-                for e in page["StackEvents"]:
-                    if e["EventId"] == after:
-                        break
-                    events.append(e)
-                else:
-                    if page.get("NextToken"):
-                        kwargs["NextToken"] = page["NextToken"]
-                        continue
-                break
-        except self.cfn.exceptions.ClientError as exc:
-            if "does not exist" in str(exc):  # not created yet
-                return Logs(next=after)
-            raise
-        events.reverse()
-        out = [StackEvent(id=e["EventId"], at=e["Timestamp"].isoformat(), resource=e["LogicalResourceId"],
-                          status=e["ResourceStatus"], reason=e.get("ResourceStatusReason")) for e in events]
-        return Logs(events=out, next=out[-1].id if out else after)
+        return stack_events(self.cfn, req.stack_id or req.stack_name, after)
+
+
+def stack_events(cfn, stack: str, after: str | None) -> Logs:
+    """Stack events newer than `after`, oldest first. Events come newest first, so read pages
+    until we reach the last one already shown (a deploy has a few dozen at most)."""
+    events, kwargs = [], {"StackName": stack}
+    try:
+        while True:
+            page = cfn.describe_stack_events(**kwargs)
+            for e in page["StackEvents"]:
+                if e["EventId"] == after:
+                    break
+                events.append(e)
+            else:
+                if page.get("NextToken"):
+                    kwargs["NextToken"] = page["NextToken"]
+                    continue
+            break
+    except cfn.exceptions.ClientError as exc:
+        if "does not exist" in str(exc):  # not created yet
+            return Logs(next=after)
+        raise
+    events.reverse()
+    out = [StackEvent(id=e["EventId"], at=e["Timestamp"].isoformat(), resource=e["LogicalResourceId"],
+                      status=e["ResourceStatus"], reason=e.get("ResourceStatusReason")) for e in events]
+    return Logs(events=out, next=out[-1].id if out else after)
+
+
+class AccountDeployer:
+    """Deploys into the user's own account (TA feedback step 4) with the `Account` workflow, which
+    the ops Lambda runs through their InfraPilotAccess role (account_ops.py)."""
+
+    def __init__(self, machine: str, bucket: str, session_for: Callable[[str], object], clients=None):
+        if clients is None:
+            import boto3
+
+            clients = {n: boto3.client(n) for n in ("stepfunctions", "s3")}
+        self.machine, self.bucket, self.session_for = machine, bucket, session_for
+        self.sfn, self.s3 = clients["stepfunctions"], clients["s3"]
+
+    def save(self, req: DeployRequest, bundle: Bundle) -> None:
+        self.s3.put_object(Bucket=self.bucket, Key=bundle_key(req.id), Body=bundle.model_dump_json().encode(),
+                           ContentType="application/json")
+
+    def run(self, req: DeployRequest, mode: str) -> None:
+        self.sfn.start_execution(stateMachineArn=self.machine, name=f"{req.id}-{mode}-{int(time.time())}",
+                                 input=json.dumps({"request_id": req.id, "mode": mode}))
+
+    def logs(self, req: DeployRequest, after: str | None) -> Logs:
+        cfn = self.session_for(req.user_id).client("cloudformation")
+        return stack_events(cfn, req.stack_id or req.stack_name, after)

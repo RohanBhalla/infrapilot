@@ -125,28 +125,34 @@ def deployed(event) -> dict:
         url = _app_url(outputs, bundle.app_port)
         if url:
             outputs = {"AppUrl": url, **outputs}
-    if (bundle.uploads or bundle.site_zip) and bundle.upload_to:
-        bucket = outputs[bundle.upload_to]
-        if not bucket.startswith(STACK_PREFIX):  # the boundary would refuse it anyway
-            raise ValueError(f"upload bucket {bucket!r} isn't a sandbox bucket")
-        files = {k: v.encode() for k, v in bundle.uploads.items()}
-        if bundle.site_zip:
-            # Checked again here: the upload link could have been used again after the first check.
-            data = client("s3").get_object(Bucket=os.environ["ARTIFACTS_BUCKET"], Key=bundle.site_zip)["Body"]
-            files = site_zip.check(data.read(site_zip.MAX_ZIP_BYTES + 1)).files
-        s3 = client("s3")
-
-        def put(item):
-            s3.put_object(Bucket=bucket, Key=item[0], Body=item[1], ContentType=site_zip.content_type(item[0]))
-        with ThreadPoolExecutor(16) as pool:  # a site can have up to 1,000 files
-            list(pool.map(put, files.items()))
+    upload_site(client("s3"), bundle, outputs, STACK_PREFIX)
     _service().record(event["request_id"], Outcome(status="deployed", outputs=outputs))
     return {"outputs": outputs}
 
 
-def _failure_reason(stack: str) -> str | None:
+def upload_site(s3, bundle: Bundle, outputs: dict, prefix: str) -> None:
+    """Put the bundle's sample files, or the user's checked site zip, into the stack's site bucket.
+    `s3` writes to that bucket (ours for a sandbox, the user's role for their account)."""
+    if not ((bundle.uploads or bundle.site_zip) and bundle.upload_to):
+        return
+    bucket = outputs[bundle.upload_to]
+    if not bucket.startswith(prefix):  # the boundary or the user's role would refuse it anyway
+        raise ValueError(f"upload bucket {bucket!r} isn't an InfraPilot bucket")
+    files = {k: v.encode() for k, v in bundle.uploads.items()}
+    if bundle.site_zip:
+        # Checked again here: the upload link could have been used again after the first check.
+        data = client("s3").get_object(Bucket=os.environ["ARTIFACTS_BUCKET"], Key=bundle.site_zip)["Body"]
+        files = site_zip.check(data.read(site_zip.MAX_ZIP_BYTES + 1)).files
+
+    def put(item):
+        s3.put_object(Bucket=bucket, Key=item[0], Body=item[1], ContentType=site_zip.content_type(item[0]))
+    with ThreadPoolExecutor(16) as pool:  # a site can have up to 1,000 files
+        list(pool.map(put, files.items()))
+
+
+def _failure_reason(stack: str, cfn=None) -> str | None:
     """The first resource that failed, oldest first, skipping the ones cancelled because of it."""
-    cfn, events, kwargs = client("cloudformation"), [], {"StackName": stack}
+    cfn, events, kwargs = cfn or client("cloudformation"), [], {"StackName": stack}
     try:
         while True:  # every page: a failed create plus its delete can be more than one
             page = cfn.describe_stack_events(**kwargs)
@@ -193,15 +199,20 @@ def failed(event) -> dict:
 
 
 def empty(event) -> dict:
-    s3, emptied = client("s3"), []
+    return {"emptied": empty_buckets(client("cloudformation"), client("s3"), event["stack"], STACK_PREFIX)}
+
+
+def empty_buckets(cfn, s3, stack: str, prefix: str) -> list[str]:
+    """Delete every object (and old version) in the stack's buckets, so DeleteStack can remove them."""
+    emptied = []
     try:
-        pages = client("cloudformation").get_paginator("list_stack_resources").paginate(StackName=event["stack"])
+        pages = cfn.get_paginator("list_stack_resources").paginate(StackName=stack)
         buckets = [r["PhysicalResourceId"] for page in pages for r in page["StackResourceSummaries"]
-                   if r["ResourceType"] == "AWS::S3::Bucket" and r.get("PhysicalResourceId", "").startswith(STACK_PREFIX)
+                   if r["ResourceType"] == "AWS::S3::Bucket" and r.get("PhysicalResourceId", "").startswith(prefix)
                    and r["ResourceStatus"] != "DELETE_COMPLETE"]
-    except client("cloudformation").exceptions.ClientError as exc:
+    except cfn.exceptions.ClientError as exc:
         if "does not exist" in str(exc):
-            return {"emptied": []}
+            return []
         raise
     for bucket in buckets:
         try:
@@ -213,7 +224,7 @@ def empty(event) -> dict:
         except s3.exceptions.NoSuchBucket:
             continue
         emptied.append(bucket)
-    return {"emptied": emptied}
+    return emptied
 
 
 def torn_down(event) -> dict:
@@ -230,7 +241,14 @@ def teardown_failed(event) -> dict:
 ACTIONS = {f.__name__: f for f in (status, started, build_params, deployed, failed, empty, torn_down, teardown_failed)}
 
 
+def _account_actions():  # account_ops imports this module, so add its actions lazily
+    from . import account_ops
+
+    return account_ops.ACTIONS
+
+
 @logger.inject_lambda_context(clear_state=True)
 def handler(event, context):
     logger.append_keys(action=event.get("action"), request_id=event.get("request_id"))
-    return ACTIONS[event["action"]](event)
+    action = event["action"]
+    return (ACTIONS[action] if action in ACTIONS else _account_actions()[action])(event)

@@ -16,7 +16,8 @@ queues so it scales. One PR per step, each deployed and tested before the next.
 - [x] 2. GitHub App: a Setup page installs it on your repos (checked with GitHub's user sign-in and a one-time state value); the chat reads private repos you chose; pull requests go to your own repo, with any generated file (#41); one **Connect GitHub** button that always comes back to InfraPilot, and Setup refreshes when you return to the tab (#44)
 - [x] 3. Connect AWS: a one-click CloudFormation stack (`infra/infrapilot_infra/customer_access.py`) creates a limited role in your account, usable only by InfraPilot with your own external ID; Setup verifies it by assuming the role. Anyone can now sign up (email verified with a code) (#45)
   - [ ] Try it with the personal AWS account
-- [ ] 4. Deploy to your account: change set preview → approve → deploy; "My resources" with outputs and Delete
+- [x] 4. Deploy to your account: "Deploy to my AWS account" on a plan → a change set preview (the exact list of changes) → Approve and deploy → outputs; Delete (with a confirmation) empties its buckets and deletes the stack. Every AWS call runs in the ops Lambda through the user's role (`account_ops.py`, the `Account` workflow); the access template is now version 2 (#46)
+  - [ ] Try a static site and a Lambda in the personal account
 - [ ] 5. New services and actions: S3 bucket, SQS queue, OpenSearch cluster; upload a file to a bucket, send a test message
 - [ ] 6. End to end in a second AWS account, docs (decision 007), demo script
 

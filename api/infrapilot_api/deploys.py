@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from typing import Protocol
+from typing import Callable, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +42,8 @@ class DeployRequestIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(min_length=1, max_length=64)
     message_id: str = Field(min_length=1, max_length=64)
+    target: Literal["sandbox", "account"] = Field("sandbox", description="A 4-hour sandbox in the team account, "
+                                                  "or the user's own connected AWS account")
 
 
 class RejectIn(BaseModel):
@@ -108,9 +110,12 @@ class DryRunDeployer:
 
 class DeployService:
     def __init__(self, requests: RequestStore, plans, deployer: Deployer, boundary_arn: str = LOCAL_BOUNDARY,
-                 uploads=None):
+                 uploads=None, account_deployer=None, account_of: Callable[[str], str] | None = None):
         self.requests, self.plans, self.deployer, self.boundary_arn = requests, plans, deployer, boundary_arn
         self.uploads = uploads  # S3SiteUploads on AWS, InMemorySiteUploads locally (artifacts.py)
+        # The user's own AWS account (TA feedback step 4): AccountDeployer, and account_of(user) ->
+        # their connected account id (raises if they haven't connected one).
+        self.account_deployer, self.account_of = account_deployer, account_of
 
     # Reading -------------------------------------------------------------------------------
 
@@ -125,21 +130,31 @@ class DeployService:
 
     def logs(self, user: str, request_id: str, after: str | None = None) -> Logs:
         req = self.get(user, request_id)
-        if req.status in ("pending", "rejected"):
+        if req.status in ("pending", "rejected") or (req.target == "account" and not req.stack_id):
             return Logs(next=after)
+        if req.target == "account":
+            return self.account_deployer.logs(req, after)
         return self.deployer.logs(req, after)
 
     # Changing ------------------------------------------------------------------------------
 
-    def _bundle(self, plan, request_id: str) -> Bundle:
+    def _bundle(self, plan, request_id: str, account_id: str | None = None) -> Bundle:
         try:
+            if account_id:
+                return sandbox.prepare(plan, request_id, f"arn:aws:iam::{account_id}:policy/InfraPilotBoundary",
+                                       target="account")
             return sandbox.prepare(plan, request_id, self.boundary_arn)
         except NotDeployable as exc:
             raise NotDeployableError(str(exc)) from exc
 
-    def create(self, user: str, session_id: str, message_id: str) -> DeployRequest:
+    def create(self, user: str, session_id: str, message_id: str, target: str = "sandbox") -> DeployRequest:
         """A pending request for the plan in a chat reply. Refused now, not at approval, if the
-        sandbox can't run it, so the user hears why straight away."""
+        sandbox (or the user's account) can't run it, so the user hears why straight away."""
+        account_id = None
+        if target == "account":
+            if self.account_deployer is None or self.account_of is None:
+                raise NotDeployableError("Deploying to your own account isn't set up here.")
+            account_id = self.account_of(user)
         if self.plans is None:
             raise NotFound("plans aren't saved here")
         key = plan_key(user, session_id, message_id)  # the user's own prefix: no one else's plans
@@ -147,10 +162,10 @@ class DeployService:
         if plan is None:
             raise NotFound("plan not found")
         request_id = new_request_id()
-        bundle = self._bundle(plan, request_id)
+        bundle = self._bundle(plan, request_id, account_id)
         req = DeployRequest(id=request_id, user_id=user, session_id=session_id, message_id=message_id,
                             plan_key=key, intent=plan.intent, summary=plan.summary.split("\n", 1)[0],
-                            stack_name=bundle.stack_name)
+                            stack_name=bundle.stack_name, target=target, account_id=account_id)
         self.requests.create(req)
         log.info("deploy requested", extra={"request_id": req.id, "intent": req.intent})
         return req
@@ -184,16 +199,40 @@ class DeployService:
             raise NotDeployableError(str(exc)) from exc
         return self.requests.transition(req.id, {"pending"}, site_files=len(site.files), site_bytes=site.size)
 
+    def _account(self, req: DeployRequest, mode: str, before: str, during: str) -> DeployRequest:
+        """Move an account request into `during` and start the workflow step; put it back if it didn't start."""
+        try:
+            req = self.requests.transition(req.id, {before}, status=during,
+                                           **({"deploy_started_at": utcnow()} if mode == "apply" else {}))
+        except Conflict as exc:
+            raise ConflictError(f"This can't be done now: it's {req.status}.") from exc
+        try:
+            self.account_deployer.run(req, mode)
+        except Exception:
+            log.exception("account step didn't start")
+            self.requests.transition(req.id, {during}, status=before)
+            raise
+        return req
+
     def approve(self, user: str, request_id: str) -> DeployRequest:
+        """Sandbox: deploy. Account: a pending request is previewed first (a change set); approving
+        the previewed changes runs them."""
         req = self.get(user, request_id)
+        if req.target == "account" and req.status == "review":
+            return self._account(req, "apply", "review", "deploying")
         plan = self.plans.load(req.plan_key)
         if plan is None:  # plans expire after 30 days
             raise NotFound("this plan has expired; ask for it again")
-        bundle = self._bundle(plan, req.id)
+        bundle = self._bundle(plan, req.id, req.account_id if req.target == "account" else None)
         if req.site_files:
             if not (self.uploads and self.uploads.exists(req.id)):  # uploads are deleted after a day
                 raise NotFound("Your uploaded site has expired. Upload the zip again.")
             bundle.site_zip, bundle.uploads = site_key(req.id), {}
+        if req.target == "account":
+            if req.status != "pending":
+                raise ConflictError(f"This request can't be previewed: it's {req.status}.")
+            self.account_deployer.save(req, bundle)
+            return self._account(req, "preview", "pending", "previewing")
         now = utcnow()
         try:
             req = self.requests.claim(user, req.id, status="deploying", deploy_started_at=now,
@@ -212,7 +251,14 @@ class DeployService:
         return self.record(req.id, outcome) if outcome else req
 
     def reject(self, user: str, request_id: str, feedback: str | None = None) -> DeployRequest:
-        self.get(user, request_id)
+        req = self.get(user, request_id)
+        if req.target == "account" and req.status == "review":  # the user said no to the previewed changes
+            req = self.requests.transition(request_id, {"review"}, status="rejected", feedback=feedback)
+            try:
+                self.account_deployer.run(req, "discard")  # remove the preview's empty stack
+            except Exception:
+                log.exception("couldn't discard the preview")
+            return req
         try:
             return self.requests.transition(request_id, {"pending"}, status="rejected", feedback=feedback)
         except Conflict as exc:
@@ -220,6 +266,10 @@ class DeployService:
 
     def teardown(self, user: str, request_id: str) -> DeployRequest:
         req = self.get(user, request_id)
+        if req.target == "account":
+            if req.status not in ("deployed", "failed"):
+                raise ConflictError(f"There's nothing to delete (it's {req.status}).")
+            return self._account(req, "delete", req.status, "tearing_down")
         before = req.status
         try:
             req = self.requests.transition(req.id, {"deployed", "failed"}, status="tearing_down")

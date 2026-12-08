@@ -170,6 +170,8 @@ export async function sendMessage(
 export type RequestStatus =
   | "pending"
   | "rejected"
+  | "previewing"
+  | "review"
   | "deploying"
   | "deployed"
   | "failed"
@@ -194,6 +196,11 @@ export type DeployRequest = {
   /** The user's own site (a checked zip), if they uploaded one; otherwise a sample page is used. */
   site_files?: number | null;
   site_bytes?: number | null;
+  /** Where it goes: a 4-hour sandbox, or the user's own connected AWS account. */
+  target?: "sandbox" | "account";
+  account_id?: string | null;
+  /** The previewed changes (account deploys), shown before the user approves them. */
+  changes?: { action: string; resource: string; type: string; replacement?: string | null }[];
 };
 
 /** Where to send a site zip: a form POST straight to S3 on AWS, a PUT to the local API in dev. */
@@ -213,7 +220,7 @@ export type Logs = { events: StackEvent[]; next: string | null };
 export const ACTIVE_STATUSES: RequestStatus[] = ["deploying", "deployed", "failed", "tearing_down"];
 
 /** Statuses that change on their own, so the UI keeps checking. */
-export const MOVING_STATUSES: RequestStatus[] = ["deploying", "tearing_down"];
+export const MOVING_STATUSES: RequestStatus[] = ["previewing", "deploying", "tearing_down"];
 
 function post<T>(path: string, body?: unknown): Promise<T> {
   return request<T>(path, {
@@ -266,8 +273,8 @@ export const connections = {
 };
 
 export const deploys = {
-  create: (sessionId: string, messageId: string) =>
-    post<DeployRequest>("/requests", { session_id: sessionId, message_id: messageId }),
+  create: (sessionId: string, messageId: string, target: "sandbox" | "account" = "sandbox") =>
+    post<DeployRequest>("/requests", { session_id: sessionId, message_id: messageId, target }),
   list: () => request<DeployRequest[]>("/requests"),
   get: (id: string) => request<DeployRequest>(req(id)),
   approve: (id: string) => post<DeployRequest>(`${req(id)}/approve`),

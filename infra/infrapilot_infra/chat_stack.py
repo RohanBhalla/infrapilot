@@ -198,7 +198,8 @@ class ChatStack(Stack):
 
         # API requests stay short; a separate worker handles classification, RAG and validation.
         code = chat_code()  # API, chat worker and sandbox ops share one bundle
-        workflow = DeployWorkflow(self, "Sandbox", code=code, requests=requests, artifacts=artifacts)
+        workflow = DeployWorkflow(self, "Sandbox", code=code, requests=requests, artifacts=artifacts,
+                                  sessions=sessions)
 
         chat_environment = {
             "SESSIONS_TABLE": sessions.table_name,
@@ -274,6 +275,8 @@ class ChatStack(Stack):
         artifacts.grant_put(chat_fn, "uploads/*")
         artifacts.grant_read(chat_fn, "uploads/*")
         workflow.deploy.grant_start_execution(chat_fn)
+        workflow.account.grant_start_execution(chat_fn)  # previews, deploys and deletes in users' accounts
+        chat_fn.add_environment("ACCOUNT_STATE_MACHINE", workflow.account.state_machine_arn)
         workflow.teardown.grant_start_execution(chat_fn)
         chat_fn.add_to_role_policy(iam.PolicyStatement(  # the live log
             actions=["cloudformation:DescribeStackEvents"],

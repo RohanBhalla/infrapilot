@@ -208,6 +208,12 @@ class Connections:
         log.info("aws connected")
         return self.get(user)
 
+    def account_id(self, user: str) -> str:
+        item = self._aws(user)
+        if not item or not item.get("account_id"):
+            raise BadRequest("Connect your AWS account on the Setup page first.")
+        return item["account_id"]
+
     def aws_session(self, user: str, seconds: int = 3600):
         """A boto3 Session in the user's account, through their InfraPilotAccess role (later steps)."""
         import boto3

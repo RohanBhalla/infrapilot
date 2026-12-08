@@ -446,9 +446,11 @@ export default function App() {
         <section className="chat-panel" aria-label="Deploys">
           <div className="chat-heading">
             <div>
-              <p className="eyebrow">SANDBOX DEPLOYS</p>
+              <p className="eyebrow">DEPLOYS AND RESOURCES</p>
               <h1>Your deploys</h1>
-              <p className="subtitle">Every plan you tried in a sandbox. Sandboxes are deleted after 4 hours.</p>
+              <p className="subtitle">
+                What you deployed to your AWS account (kept until you delete it) and to sandboxes (deleted after 4 hours).
+              </p>
             </div>
           </div>
           <section className="transcript">
@@ -515,6 +517,7 @@ export default function App() {
                     sessionId={sessionId}
                     message={message}
                     plan={plans[message.id]}
+                    awsAccount={conns?.aws?.account_id}
                     request={requests.find((r) => r.message_id === message.id && r.session_id === sessionId)}
                     onChange={upsertRequest}
                     onFeedback={redoPlan}

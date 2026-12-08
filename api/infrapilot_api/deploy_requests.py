@@ -4,6 +4,15 @@
        │                     └──────▶ failed ───teardown──▶ tearing_down
        └──reject──▶ rejected
 
+In the user's own account (`target="account"`) every change is previewed first:
+
+    pending ──preview──▶ previewing ──▶ review ──approve──▶ deploying ──▶ deployed ──delete──▶ ...
+                              │            └──reject──▶ rejected (the empty preview stack is removed)
+                              └──▶ failed (e.g. the template was refused)
+
+Account deploys don't take the one-sandbox lock and aren't deleted after 4 hours: they're the
+user's own resources, kept until they delete them.
+
 A user may have one active sandbox (deploying, deployed, failed or tearing_down: a failed stack
 still exists until it's deleted). That rule is kept by a lock record per user, taken when a
 request is approved and released when its stack is gone, so two approvals at the same moment
@@ -25,7 +34,9 @@ from pydantic import BaseModel, Field
 
 from .schemas import utcnow
 
-Status = Literal["pending", "rejected", "deploying", "deployed", "failed", "tearing_down", "torn_down"]
+Status = Literal["pending", "rejected", "previewing", "review", "deploying", "deployed", "failed",
+                 "tearing_down", "torn_down"]
+Target = Literal["sandbox", "account"]
 ACTIVE: frozenset[str] = frozenset({"deploying", "deployed", "failed", "tearing_down"})
 _ID_CHARS = string.ascii_lowercase + string.digits
 
@@ -56,6 +67,10 @@ class DeployRequest(BaseModel):
     feedback: str | None = Field(None, description="Why the plan was rejected")
     site_files: int | None = Field(None, description="The user's own site (a checked zip): number of files")
     site_bytes: int | None = Field(None, description="... and its size unzipped")
+    target: Target = "sandbox"
+    account_id: str | None = Field(None, description="The user's AWS account, for target=account")
+    changes: list[dict] = Field(default_factory=list, description="The previewed change set: what each "
+                                "resource will do (Add, Modify, Remove) and whether it's replaced")
 
 
 class Conflict(Exception):
@@ -153,7 +168,7 @@ class DynamoRequestStore:
         for k, v in fields.items():
             if isinstance(v, datetime):
                 v = v.isoformat()
-            elif k == "outputs":
+            elif k in ("outputs", "changes"):
                 v = json.dumps(v)
             out[k] = v
         return out
@@ -162,6 +177,7 @@ class DynamoRequestStore:
     def _model(item: dict) -> DeployRequest:
         item = dict(item)
         item["outputs"] = json.loads(item.get("outputs") or "{}")
+        item["changes"] = json.loads(item.get("changes") or "[]")
         return DeployRequest.model_validate(item)
 
     def create(self, req: DeployRequest) -> None:

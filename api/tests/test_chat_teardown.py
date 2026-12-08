@@ -92,3 +92,23 @@ def test_an_unfinished_task_survives_the_question():
 ])
 def test_yes_and_no_answers(text, answer):
     assert _teardown_answer(text) == answer
+
+
+def test_delete_my_site_never_picks_a_stack_in_the_users_own_account():
+    from infrapilot_api.deploy_requests import DeployRequest
+    from infrapilot_api.service import ChatService
+    from infrapilot_api.sessions import InMemorySessionStore
+    from infrapilot_assistant.dialog import Turn
+    from infrapilot_assistant.state import DialogState
+
+    class Deploys:
+        def history(self, user):
+            return [DeployRequest(id="abcdefghij", user_id=user, session_id="s", message_id="m", plan_key="k",
+                                  intent="deploy_static_site", summary="site", stack_name="infrapilot-abcdefghij",
+                                  status="deployed", target="account", account_id="088850687383")]
+
+    chat = ChatService(InMemorySessionStore(), lambda: None, lambda llm: None, deploys=Deploys())
+    turn = Turn(type="teardown", teardown="ask", intent="teardown", confidence=1.0, standalone_question="delete my site",
+                state=DialogState())
+    assert "don't have a sandbox running" in chat._teardown("alice", turn)
+    assert turn.state.teardown_id is None
