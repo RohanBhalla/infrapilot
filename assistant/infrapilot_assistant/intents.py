@@ -95,6 +95,8 @@ def _spa_default(params, versions) -> bool:
 
 
 LANGUAGES = ("node", "python", "java", "go", "other")
+APP_DIR = Slot("app_dir", "str", "Folder in the repo that holds the app (its package.json or pyproject.toml), "
+               "when it isn't the top of the repo, e.g. project or frontend", "Which folder is the app in?")
 REGION = Slot("region", "str", "AWS region to deploy to", "Which AWS region?", default="us-east-1")
 
 INTENTS: dict[str, Intent] = {i.name: i for i in [
@@ -118,6 +120,7 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
              default="pushes to main and pull requests"),
         Slot("deploy_target", "enum", "Where the workflow deploys to, if anywhere", "Should it also deploy?",
              options=("none", "s3_static_site", "lambda", "ecs"), default="none"),
+        APP_DIR,
     )),
     Intent("containerize", "Write a Dockerfile for an app, optionally push it to ECR and run it on ECS Fargate.",
            "task", (
@@ -154,7 +157,7 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
         REGION,
     )),
     Intent("deploy_static_site", "Host a static website (e.g. a React build) on S3 + CloudFront.", "task", (
-        Slot("source_dir", "str", "Folder with the built site, e.g. dist or build",
+        Slot("source_dir", "str", "Folder with the built site, e.g. dist or build (inside the app's folder)",
              "Which folder has the built site (for example `dist/` or `build/`)?", required=True),
         Slot("framework", "enum", "Front-end framework", "Which framework?",
              options=("react", "vue", "angular", "svelte", "plain", "other"), default="plain"),
@@ -162,6 +165,7 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
              "Is it a single-page app?", default=_spa_default),
         Slot("custom_domain", "str", "Custom domain name, if any", "Do you want a custom domain?",
              default="none (CloudFront URL)"),
+        APP_DIR,
         Slot("ci_deploy", "bool", "Add a GitHub Actions workflow that deploys on push",
              "Should I add a GitHub Actions deploy workflow?", default=True),
         REGION,

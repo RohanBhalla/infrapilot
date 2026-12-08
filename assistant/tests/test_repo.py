@@ -93,8 +93,13 @@ def fake_github(files: dict[str, str], api_status: int = 200, private: bool = Fa
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             if api_status != 200:
                 raise urllib.error.HTTPError(url, api_status, "limit", {}, None)
+            if "/contents/" in url:  # one folder's listing
+                folder = url.split("/contents/", 1)[1].split("?")[0]
+                names = {p[len(folder) + 1:].split("/")[0] for p in files if p.startswith(folder + "/")}
+                return FakeResp(json.dumps([{"name": n} for n in sorted(names)]).encode())
             names = {p.split("/")[0] for p in files}
-            return FakeResp(json.dumps({"tree": [{"path": n} for n in names]}).encode())
+            return FakeResp(json.dumps({"tree": [{"path": n, "type": "tree" if any(
+                p.startswith(n + "/") for p in files) else "blob"} for n in names]}).encode())
         path = url.split("/HEAD/", 1)[1]
         if path not in files or private:
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
@@ -202,3 +207,33 @@ def test_with_an_app_token_private_repos_are_read_through_the_api():
     assert out["error"] is None and out["facts"]["app_port"] == 8080 and out["facts"]["site_dir"] == "dist"
     assert all(auth == "Bearer inst-token" for _, auth, _ in seen)
     assert any(accept == "application/vnd.github.raw" for _, _, accept in seen)
+
+
+def test_an_app_in_a_subfolder_is_found_and_read_there():
+    # Like a Vite app kept in project/ with nothing but a README and docs at the top.
+    urlopen, calls = fake_github({"README.md": "hi", "docs/guide.md": "", "project/package.json": pkg(react="18", vite="5"),
+                                  "project/package-lock.json": "{}", "project/src/main.tsx": ""})
+    out = GitHubReader(urlopen=urlopen).read(RepoRef("acme", "landing"))
+    assert out["facts"]["app_dir"] == "project" and out["facts"]["framework"] == "react"
+    assert out["facts"]["site_dir"] == "dist" and out["facts"]["package_manager"] == "npm"
+    assert out["notes"][0] == "The app is in `project/`, so the workflow runs its commands there."
+    assert not any("contents/docs" in c for c in calls)  # docs/ isn't an app folder
+
+
+def test_two_app_folders_are_reported_not_guessed():
+    urlopen, _ = fake_github({"web/package.json": pkg(react="18"), "api/pyproject.toml": ""})
+    out = GitHubReader(urlopen=urlopen).read(RepoRef("acme", "mono"))
+    assert "app_dir" not in out["facts"] and "I found apps in `api/` and `web/`" in out["notes"][0]
+
+
+def test_an_app_at_the_top_is_read_as_before():
+    urlopen, calls = fake_github({"package.json": pkg(vite="5"), "project/package.json": pkg(react="18")})
+    out = GitHubReader(urlopen=urlopen).read(RepoRef("acme", "web"))
+    assert "app_dir" not in out["facts"] and not any("/contents/" in c for c in calls)
+
+
+def test_the_app_folder_reaches_the_site_plan():
+    repo = {"repo": "github.com/acme/landing", "error": None, "notes": [],
+            "facts": {"language": "node", "framework": "react", "site_dir": "dist", "app_dir": "project"}}
+    t = step("host https://github.com/acme/landing", DialogState(), C("deploy_static_site"), VERSIONS, repo)
+    assert t.type == "ready" and t.params["app_dir"] == "project" and t.params["source_dir"] == "dist"

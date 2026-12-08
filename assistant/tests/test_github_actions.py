@@ -127,3 +127,21 @@ def test_citations_include_docs_and_release_pages():
 def test_tasks_without_a_generator_return_none():
     assert generate("qa", {}, VERSIONS) is None
     assert generate("containerize", {"language": "other", "app_port": 3000}, VERSIONS) is None
+
+
+@needs_actionlint
+@pytest.mark.parametrize("language,pm,deploy", [("node", "npm", "s3_static_site"), ("node", "pnpm", "lambda"),
+                                                ("python", "poetry", "none"), ("go", "go", "ecs")])
+def test_an_app_in_a_subfolder_runs_there(language, pm, deploy):
+    plan = generate("cicd_github_actions", {"language": language, "package_manager": pm, "deploy_target": deploy,
+                                            "app_dir": "project"}, VERSIONS)
+    assert "fail" not in {v.status for v in plan.validations}, [v.findings for v in plan.validations]
+    wf = yaml.safe_load(plan.files[0].content)
+    assert wf["jobs"]["ci"]["defaults"] == {"run": {"working-directory": "project"}}
+    setup = next(s for s in wf["jobs"]["ci"]["steps"] if s["name"].startswith("Set up") and "uses" in s
+                 and "pnpm" not in s["uses"])
+    assert setup["with"]["cache-dependency-path"].startswith("project/")
+    if deploy in ("lambda", "ecs"):
+        assert wf["jobs"]["deploy"]["defaults"] == {"run": {"working-directory": "project"}}
+    if deploy == "s3_static_site":
+        assert wf["env"]["BUILD_DIR"] == "project/dist" and "defaults" not in wf["jobs"]["deploy"]
