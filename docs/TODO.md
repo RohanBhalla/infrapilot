@@ -21,7 +21,7 @@ queues so it scales. One PR per step, each deployed and tested before the next.
 - [x] 5. New services and actions: generators for a private S3 bucket, an SQS queue (dead-letter queue and alarm; FIFO optional) and a small OpenSearch domain (Assignment 3 settings, asks before the hourly cost); **Upload a file** and **Send a test message** on their cards (through the user's role, counted as actions); "what's in my AWS account?" in the chat
   - [ ] Try a bucket, a queue and OpenSearch in the personal account (delete OpenSearch after: about $0.04/hour)
   - [x] Re-run the intent eval with the new cases (2026-12-08): 142 cases, intent accuracy 1.00, slot F1 0.944; all 13 new cases right
-- [ ] Repos with the app in a subfolder (e.g. `project/`): find it, and run the generated workflow there
+- [x] Repos with the app in a subfolder (e.g. `project/`): the reader looks one folder down when the top has no app, and the CI and site workflows run there (checked on obeano-landing: React in `project/`, built to `project/dist`)
 - [ ] 6. End to end in a second AWS account, docs (decision 007), demo script
 
 ## Earlier: users' own sites ([decision 006](decisions/006-user-code.md))

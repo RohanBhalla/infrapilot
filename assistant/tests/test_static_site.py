@@ -128,3 +128,17 @@ def test_every_combination_passes_every_linter_in_the_image(framework, spa, doma
     body = json.loads(urllib.request.urlopen(req, timeout=60).read())
     assert all(v["status"] == "pass" for v in body["validations"]), body
     assert "checkov" in {v["tool"] for v in body["validations"]}
+
+
+@needs_linters
+def test_an_app_in_a_subfolder_is_built_there():
+    plan = generate("deploy_static_site", _resolved(INTENTS["deploy_static_site"], {
+        "source_dir": "dist", "framework": "react", "ci_deploy": True, "app_dir": "./project/"}, VERSIONS), VERSIONS)
+    assert "fail" not in {v.status for v in plan.validations}, [v.findings for v in plan.validations]
+    wf = yaml.safe_load(plan.files[1].content)
+    steps = {s["name"]: s for s in wf["jobs"]["deploy"]["steps"]}
+    assert wf["env"]["SITE_DIR"] == "project/dist"
+    assert steps["Set up Node.js"]["with"]["cache-dependency-path"] == "project/package-lock.json"
+    assert steps["Install dependencies"]["working-directory"] == "project"
+    assert steps["Build the site"]["working-directory"] == "project"
+    assert "working-directory" not in steps["Upload the site"]  # SITE_DIR is from the top of the repo

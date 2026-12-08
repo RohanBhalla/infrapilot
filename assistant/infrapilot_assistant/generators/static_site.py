@@ -16,7 +16,7 @@ import re
 
 from ..plan import Plan, PlanFile, Source
 from . import pins, validate
-from .github_actions import OIDC_DOCS, _aws_login, _indent, _scalar, step
+from .github_actions import OIDC_DOCS, _aws_login, _indent, _scalar, app_folder, in_folder, step
 
 TEMPLATE_PATH = "infra/static-site.yaml"
 WORKFLOW_PATH = ".github/workflows/deploy-site.yml"
@@ -267,14 +267,17 @@ def _template(spa: bool, domain: str | None, ci: bool) -> str:
     return "\n".join(out) + "\n"
 
 
-def _workflow(site_dir: str, framework: str, region: str, node: str | None, v: dict) -> str:
+def _workflow(site_dir: str, framework: str, region: str, node: str | None, v: dict,
+              app_dir: str | None = None) -> str:
+    """`site_dir` is from the top of the repo; `app_dir` is where npm runs (None: the top)."""
     steps = [step("Check out the code", uses=pins.pin("actions/checkout", v))]
     if framework in BUILT:
+        setup = [step("Set up Node.js", uses=pins.pin("actions/setup-node", v),
+                      with_={"node-version": node or "lts/*", "cache": "npm"})]
+        steps += in_folder(setup, app_dir, "npm") if app_dir else setup
         steps += [
-            step("Set up Node.js", uses=pins.pin("actions/setup-node", v),
-                 with_={"node-version": node or "lts/*", "cache": "npm"}),
-            step("Install dependencies", run="npm ci"),
-            step("Build the site", run="npm run build"),
+            step("Install dependencies", run="npm ci", working_directory=app_dir),
+            step("Build the site", run="npm run build", working_directory=app_dir),
         ]
     steps += [
         _aws_login(v),
@@ -337,6 +340,9 @@ def generate(params: dict, versions: dict | None = None) -> Plan:
     if not SITE_DIR.fullmatch(site_dir) or ".." in site_dir.split("/"):
         notes.append(f"`{params.get('source_dir')}` doesn't look like a folder path, so I used `dist`.")
         site_dir = "dist"
+    app_dir = app_folder(params.get("app_dir"), notes)
+    if app_dir and not (site_dir == app_dir or site_dir.startswith(app_dir + "/")):
+        site_dir = f"{app_dir}/{site_dir}"  # the build folder is inside the app's folder
     framework = params.get("framework") or "plain"
     spa = _is_yes(params.get("spa_routing"))
     ci = _is_yes(params.get("ci_deploy"))
@@ -362,7 +368,7 @@ def generate(params: dict, versions: dict | None = None) -> Plan:
 
     files = [PlanFile(path=TEMPLATE_PATH, content=_template(spa, domain, ci))]
     if ci:
-        files.append(PlanFile(path=WORKFLOW_PATH, content=_workflow(site_dir, framework, region, node, v)))
+        files.append(PlanFile(path=WORKFLOW_PATH, content=_workflow(site_dir, framework, region, node, v, app_dir)))
 
     params_flag = []
     if domain:

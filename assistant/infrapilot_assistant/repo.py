@@ -3,7 +3,9 @@
 When a message links a public repo, we look at a few files at its top level (package.json, lock
 files, pyproject.toml, go.mod, pom.xml, Dockerfile, ...) and work out answers the dialog would
 otherwise ask for: the language, package manager and version, the front-end framework and the
-folder its build goes to, and the port in the Dockerfile.
+folder its build goes to, and the port in the Dockerfile. When the top level has none of those
+but exactly one folder does (an app kept in, say, `project/`), that folder is read instead and
+becomes the `app_dir` the generated workflows run in.
 
 Nothing from the repo runs, and nothing from it is sent to the model: only the facts below,
 picked out by plain rules, are used. Private repos aren't read (that needs a GitHub sign-in).
@@ -37,9 +39,9 @@ TIMEOUT_S = 4
 # Which repo facts answer which slot, per intent.
 REPO_SLOTS: dict[str, dict[str, str]] = {
     "cicd_github_actions": {"language": "language", "package_manager": "package_manager",
-                            "runtime_version": "runtime_version"},
+                            "runtime_version": "runtime_version", "app_dir": "app_dir"},
     "containerize": {"language": "language", "app_port": "app_port"},
-    "deploy_static_site": {"framework": "framework", "source_dir": "site_dir"},
+    "deploy_static_site": {"framework": "framework", "source_dir": "site_dir", "app_dir": "app_dir"},
     "deploy_lambda": {"runtime": "lambda_runtime"},
 }
 
@@ -50,6 +52,11 @@ WANTED = ("package.json", "angular.json", "pyproject.toml", "go.mod", "Dockerfil
 PROBE = WANTED + ("requirements.txt", "setup.py", "Pipfile", "poetry.lock", "pom.xml", "build.gradle",
                   "build.gradle.kts", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "index.html")
 SITE_FOLDERS = ("public", "site", "www", "docs")
+# Files that mean "the app is here"; without any at the top level we look one folder down.
+APP_MARKERS = frozenset(WANTED + ("requirements.txt", "setup.py", "Pipfile", "pom.xml", "build.gradle",
+                                  "build.gradle.kts", "index.html"))
+NOT_APPS = {"docs", "doc", "test", "tests", "scripts", "examples", "node_modules", "vendor"}
+MAX_FOLDERS = 5  # folders we look into, at most
 
 
 @dataclass(frozen=True)
@@ -229,7 +236,10 @@ class GitHubReader:
             return self._probe(ref)
         if body is None:
             raise RepoUnreadable("it's private or doesn't exist")
-        names = {e["path"] for e in json.loads(body).get("tree", []) if isinstance(e, dict) and "path" in e}
+        entries = [e for e in json.loads(body).get("tree", []) if isinstance(e, dict) and "path" in e]
+        names = {e["path"] for e in entries}
+        # Folders are also listed as "name/", so read() can look inside one when the app isn't at the top.
+        names |= {e["path"] + "/" for e in entries if e.get("type") == "tree"}
         for folder in [f for f in SITE_FOLDERS if f in names]:
             if self._raw(ref, f"{folder}/index.html", method="HEAD") is not None:
                 names.add(f"{folder}/index.html")
@@ -241,6 +251,33 @@ class GitHubReader:
         if not names:
             raise RepoUnreadable("it's private, doesn't exist, or GitHub is limiting requests right now")
         return names
+
+    def _folder(self, ref: RepoRef, folder: str) -> set[str]:
+        """Names in one folder (GitHub's contents API), as paths from the repo's top."""
+        query = "" if ref.ref == "HEAD" else f"?ref={urllib.parse.quote(ref.ref)}"
+        body = self._get(f"https://api.github.com/repos/{ref.owner}/{ref.name}/contents/"
+                         f"{urllib.parse.quote(folder)}{query}", api=True)
+        items = json.loads(body) if body else []
+        return {f"{folder}/{i['name']}" for i in items if isinstance(i, dict) and isinstance(i.get("name"), str)}
+
+    def _app_folder(self, ref: RepoRef, paths: set[str]) -> tuple[str | None, set[str], list[str]]:
+        """(folder, its names without the prefix, notes) when the app isn't at the top of the repo."""
+        if paths & APP_MARKERS:
+            return None, paths, []
+        folders = sorted(p[:-1] for p in paths if p.endswith("/") and not p.startswith(".")
+                         and p[:-1].lower() not in NOT_APPS and re.fullmatch(r"[\w.-]+/", p))
+        found = []
+        for folder in folders[:MAX_FOLDERS]:
+            inside = {p.split("/", 1)[1] for p in self._folder(ref, folder)}
+            if inside & APP_MARKERS:
+                found.append((folder, inside))
+        if len(found) == 1:
+            folder, inside = found[0]
+            return folder, inside, [f"The app is in `{folder}/`, so the workflow runs its commands there."]
+        if found:
+            return None, paths, [f"I found apps in {' and '.join(f'`{f}/`' for f, _ in found)}; tell me which "
+                                 "folder to use."]
+        return None, paths, []
 
     def _raw(self, ref: RepoRef, path: str, method: str = "GET") -> bytes | None:
         if self.token:  # through the API, so private repos work
@@ -254,17 +291,20 @@ class GitHubReader:
         """{"repo", "facts", "notes", "error"}: what the dialog stores and shows."""
         out = {"repo": ref.label, "facts": {}, "notes": [], "error": None}
         try:
-            paths = self._paths(ref)
+            folder, paths, folder_notes = self._app_folder(ref, self._paths(ref))
 
             def read_file(path: str) -> str | None:
                 if path not in WANTED:
                     return None
-                body = self._raw(ref, path)
+                body = self._raw(ref, f"{folder}/{path}" if folder else path)
                 if body is None or len(body) > MAX_BYTES:
                     return None
                 return body.decode("utf-8", "replace")
 
             out["facts"], out["notes"] = detect(paths, read_file)
+            if folder:
+                out["facts"]["app_dir"] = folder
+            out["notes"] = folder_notes + out["notes"]
         except RepoUnreadable as exc:
             out["error"] = str(exc)
         except Exception as exc:  # network trouble must never break the chat
