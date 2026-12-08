@@ -141,6 +141,7 @@ export default function App() {
   const [conns, setConns] = useState<Connections | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [setupError, setSetupError] = useState<string | null>(null);
+  const [setupNotice, setSetupNotice] = useState<string | null>(null);
   const [plans, setPlans] = useState<Record<string, Plan>>({});
   const [requests, setRequests] = useState<DeployRequest[]>([]);
   const [requestsLoading, setRequestsLoading] = useState(false);
@@ -254,7 +255,12 @@ export default function App() {
       try {
         const c = callback ? await connections.finishGitHub(callback.code, callback.state) : await connections.get();
         if (cancelled) return;
+        if (c.install_url) {
+          window.location.assign(c.install_url); // signed in, now install it; GitHub sends them back
+          return;
+        }
         await loadRepos(c);
+        if (callback && c.github) setSetupNotice(`GitHub is connected as @${c.github.login}. Pick a repo below to start.`);
         if (callback || (!c.github && !setupSkipped())) setView("setup");
       } catch (err) {
         if (cancelled) return;
@@ -266,6 +272,22 @@ export default function App() {
       cancelled = true;
     };
   }, [user, loadRepos]);
+
+  // Coming back to this tab (e.g. after choosing repos on GitHub in another one) refreshes the
+  // connection and the repo list, since GitHub doesn't always send people back here.
+  useEffect(() => {
+    if (!user || view !== "setup") return;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      connections.get().then(loadRepos).catch(() => undefined);
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [user, view, loadRepos]);
 
   // Each reply's deploy (if any) comes from the user's history, so it survives a page reload.
   useEffect(() => {
@@ -410,6 +432,7 @@ export default function App() {
               conns={conns}
               repos={repos}
               error={setupError}
+              notice={setupNotice}
               onChange={(c) => void loadRepos(c)}
               onStart={(text) => {
                 setView("chat");

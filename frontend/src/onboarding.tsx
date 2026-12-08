@@ -61,6 +61,7 @@ export function Setup({
   conns,
   repos,
   error,
+  notice,
   onChange,
   onStart,
   onSkip,
@@ -68,6 +69,7 @@ export function Setup({
   conns: Connections | null;
   repos: Repo[];
   error: string | null;
+  notice: string | null;
   onChange: (c: Connections) => void;
   onStart: (message: string) => void;
   onSkip: () => void;
@@ -81,12 +83,14 @@ export function Setup({
   const github = conns?.github ?? null;
   const chosen = repo || (repos.length === 1 ? repos[0].full_name : "");
 
-  async function goToGitHub(kind: "install_url" | "authorize_url") {
+  // Sign in with GitHub first: GitHub always sends people back from sign-in, and if the app isn't
+  // installed yet the API answers with the install page, which also sends them back.
+  async function connectGitHub() {
     setBusy(true);
     setProblem(null);
     try {
       const links = await connections.startGitHub();
-      window.location.assign(links[kind]);
+      window.location.assign(links.authorize_url);
     } catch (err) {
       setProblem(err instanceof Error ? err.message : "Couldn't start connecting GitHub.");
       setBusy(false);
@@ -106,6 +110,7 @@ export function Setup({
 
   return (
     <div className="setup">
+      {notice && !problem && !error && <p className="setup-notice" role="status">{notice}</p>}
       <ol className="setup-steps">
         <Step n={1} done={Boolean(github)} title="Connect GitHub">
           {github ? (
@@ -116,9 +121,10 @@ export function Setup({
                 pull requests in them.
               </p>
               <div className="setup-actions">
-                <button className="copy-button" type="button" disabled={busy} onClick={() => void goToGitHub("install_url")}>
-                  Choose repos on GitHub
-                </button>
+                <a className="copy-button" href={`https://github.com/apps/${conns?.github_app}/installations/new`}
+                   target="_blank" rel="noreferrer">
+                  Choose repos on GitHub ↗
+                </a>
                 <button className="copy-button" type="button" disabled={busy} onClick={() => void disconnect()}>
                   Disconnect
                 </button>
@@ -127,17 +133,13 @@ export function Setup({
           ) : (
             <>
               <p>
-                Install the InfraPilot GitHub App on the repos you want help with. It can read them (private ones too) and
-                open pull requests with the files it writes. It never pushes to your main branch.
+                Sign in with GitHub and install the InfraPilot app on the repos you want help with. It can read them
+                (private ones too) and open pull requests with the files it writes. It never pushes to your main branch.
               </p>
               <div className="setup-actions">
                 <button className="auth-button" type="button" disabled={busy || !conns?.github_app}
-                        onClick={() => void goToGitHub("install_url")}>
-                  {busy ? "Opening GitHub…" : "Install on GitHub"}
-                </button>
-                <button className="link-button" type="button" disabled={busy || !conns?.github_app}
-                        onClick={() => void goToGitHub("authorize_url")}>
-                  Already installed? Sign in with GitHub
+                        onClick={() => void connectGitHub()}>
+                  {busy ? "Opening GitHub…" : "Connect GitHub"}
                 </button>
               </div>
             </>
@@ -177,7 +179,10 @@ export function Setup({
                   </button>
                 ))}
               </div>
-              <p className="deploy-muted">InfraPilot reads the repo to fill in details like the language and port.</p>
+              <p className="deploy-muted">
+                InfraPilot reads the repo to fill in details like the language and port. Added repos on GitHub? They
+                show up here when you come back to this tab.
+              </p>
             </>
           ) : (
             <p className="deploy-muted">

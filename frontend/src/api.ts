@@ -243,7 +243,11 @@ export const pullRequests = {
 
 export type GitHubConnection = { login: string; installations: { id: number; account: string }[] };
 
-export type Connections = { github: GitHubConnection | null; github_app: string | null };
+export type Connections = {
+  github: GitHubConnection | null;
+  github_app: string | null;
+  install_url?: string; // signed in with GitHub, but the app isn't installed yet: go here next
+};
 
 export type Repo = { full_name: string; private: boolean; default_branch: string; installation_id: number };
 
