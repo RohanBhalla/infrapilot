@@ -46,6 +46,75 @@ function size(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 2 ** 20).toFixed(1)} MB`;
 }
 
+/** On a bucket or queue live in the user's account: put a file in it, or send it a test message. */
+function ResourceActions({ request }: { request: DeployRequest }) {
+  const [working, setWorking] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [text, setText] = useState("Hello from InfraPilot");
+  const bucket = request.intent === "create_s3_bucket" && request.outputs.BucketName;
+  const queue = request.intent === "create_sqs_queue" && request.outputs.QueueUrl;
+  if (!bucket && !queue) return null;
+
+  async function run(action: () => Promise<string>) {
+    setWorking(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await action());
+    } catch (err) {
+      setError(message(err, "That didn't work. Try again."));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <div className="deploy-resource-actions">
+      {bucket && (
+        <label className="auth-button deploy-file-button">
+          {working ? "Uploading…" : "Upload a file"}
+          <input
+            type="file"
+            hidden
+            disabled={working}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) {
+                void run(async () => {
+                  const up = await deploys.uploadToBucket(request.id, file);
+                  return `Uploaded ${size(up.size)} to ${up.uri}`;
+                });
+              }
+            }}
+          />
+        </label>
+      )}
+      {queue && (
+        <div className="deploy-message-row">
+          <input
+            className="deploy-message-input"
+            aria-label="Test message"
+            maxLength={2000}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button className="auth-button" type="button" disabled={working || !text.trim()}
+                  onClick={() => void run(async () => {
+                    const sent = await deploys.sendTestMessage(request.id, text.trim());
+                    return `Sent to ${sent.queue} (message ${sent.message_id.slice(0, 8)}…)`;
+                  })}>
+            {working ? "Sending…" : "Send a test message"}
+          </button>
+        </div>
+      )}
+      {result && <p className="deploy-muted">{result}</p>}
+      {error && <p className="deploy-inline-error">{error}</p>}
+    </div>
+  );
+}
+
 /** Optional for a static site: the user's built site (a zip of dist/ or build/) instead of the sample page. */
 function SiteUpload({ request, busy, onChange }: { request: DeployRequest; busy: boolean; onChange: (r: DeployRequest) => void }) {
   const [uploading, setUploading] = useState(false);
@@ -374,6 +443,7 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
         <>
           <p>{account ? "Live in your AWS account." : "Your sandbox is live."}</p>
           <Outputs outputs={request.outputs} />
+          {account && <ResourceActions request={request} />}
         </>
       )}
 

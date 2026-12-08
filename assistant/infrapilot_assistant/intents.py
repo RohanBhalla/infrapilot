@@ -33,7 +33,7 @@ class Slot:
 class Intent:
     name: str
     description: str
-    kind: Literal["answer", "task", "teardown", "other"]
+    kind: Literal["answer", "task", "teardown", "resources", "other"]
     slots: tuple[Slot, ...] = field(default_factory=tuple)
 
     def slot(self, name: str) -> Slot | None:
@@ -180,6 +180,41 @@ INTENTS: dict[str, Intent] = {i.name: i for i in [
         Slot("max_nodes", "int", "Maximum number of nodes", "How many nodes at most?", default=3, min=1, max=20),
         REGION,
     )),
+    Intent("create_s3_bucket", "Create a private S3 bucket for storing files (not a website; that's "
+           "deploy_static_site).", "task", (
+        Slot("purpose", "str", "What the bucket is for, in a few words", "What will you keep in it?"),
+        Slot("versioning", "bool", "Keep old versions of overwritten or deleted files",
+             "Should it keep old versions of files?", default=True),
+        Slot("expire_days", "int", "Delete files this many days after upload; 0 keeps them",
+             "Should files be deleted after some days?", default=0, min=0, max=3650),
+        Slot("public_site", "bool", "The user wants to serve a public website from the bucket",
+             "Is it for a public website?"),
+        REGION,
+    )),
+    Intent("create_sqs_queue", "Create an Amazon SQS message queue, optionally FIFO, with a dead-letter queue.",
+           "task", (
+        Slot("fifo", "bool", "FIFO queue (strict order, exactly-once)", "Should it be a FIFO queue?", default=False),
+        Slot("dead_letter_queue", "bool", "Add a dead-letter queue for messages that keep failing",
+             "Should failed messages go to a dead-letter queue?", default=True),
+        Slot("retention_days", "int", "Days a message is kept (1-14)", "How many days should messages be kept?",
+             default=4, min=1, max=14),
+        Slot("visibility_timeout_s", "int", "Seconds a reader has to process a message before it reappears",
+             "What visibility timeout?", default=30, min=0, max=43200),
+        REGION,
+    )),
+    Intent("create_opensearch", "Create an Amazon OpenSearch Service domain (search cluster).", "task", (
+        Slot("cost_ack", "bool", "User accepts that OpenSearch is billed per hour while it runs",
+             "OpenSearch is billed by the hour (about $0.04/hour, roughly $27/month, for one t3.small.search "
+             "node) until it's deleted. Is that OK? We'd delete it after testing.", required=True, consent=True),
+        Slot("domain_name", "str", "Domain name", "What should the domain be called?", default="infrapilot-search"),
+        Slot("instance_type", "str", "Instance type, e.g. t3.small.search", "Which instance type?",
+             default="t3.small.search"),
+        Slot("volume_gb", "int", "Storage per node in GB", "How much storage (GB)?", default=10, min=10, max=100),
+        REGION,
+    )),
+    Intent("list_resources", "Show what InfraPilot has deployed in the user's own AWS account (buckets, queues, "
+           "sites, functions, search domains), or how to upload a file to their bucket or send a test message "
+           "to their queue. Not a question about AWS in general.", "resources"),
     Intent("teardown", "Delete (tear down) the user's running InfraPilot sandbox, e.g. \"delete my site\" or "
            "\"tear down my sandbox\". Not a question about how deleting works.", "teardown"),
     Intent("other", "Anything outside InfraPilot's scope (AWS infrastructure and CI/CD), or chit-chat.", "other"),
@@ -201,6 +236,9 @@ LABELS = {
     "deploy_lambda": "a Lambda deployment",
     "deploy_static_site": "static site hosting on S3 + CloudFront",
     "eks_cluster": "an EKS cluster",
+    "create_s3_bucket": "a private S3 bucket",
+    "create_sqs_queue": "an SQS queue",
+    "create_opensearch": "an OpenSearch domain",
 }
 
 # Common ways people name a language, mapped to the option value.

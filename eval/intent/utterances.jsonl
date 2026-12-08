@@ -127,3 +127,16 @@
 {"id": "td-07", "message": "How do I empty an S3 bucket before deleting it?", "expect": {"intent": "qa", "action": ["answer"], "params": {}}}
 {"id": "ctr-17", "message": "Dockerfile for my Go API on port 8080, push it to ECR, but no GitHub Actions workflow", "expect": {"intent": "containerize", "action": ["ready"], "params": {"language": "go", "app_port": 8080, "push_to_ecr": true, "ci_deploy": false}}}
 {"id": "ctr-18", "message": "Containerize my Flask app on port 5000 and run it on Fargate. I'll push images myself, skip the CI pipeline", "expect": {"intent": "containerize", "action": ["ready"], "params": {"language": "python", "app_port": 5000, "deploy_to_ecs": true, "ci_deploy": false}}}
+{"id": "s3-01", "message": "Create an S3 bucket for storing user uploads", "expect": {"intent": "create_s3_bucket", "action": ["ready"], "params": {}}}
+{"id": "s3-02", "message": "I need a private bucket that deletes files after 30 days, no versioning", "expect": {"intent": "create_s3_bucket", "action": ["ready"], "params": {"expire_days": 30, "versioning": false}}}
+{"id": "s3-03", "message": "Make me a bucket in us-west-2 to keep backups", "expect": {"intent": "create_s3_bucket", "action": ["ready"], "params": {"region": "us-west-2"}}}
+{"id": "s3-04", "message": "How do I make an S3 bucket private?", "expect": {"intent": "qa", "action": ["answer"], "params": {}}}
+{"id": "sqs-01", "message": "Set up an SQS queue with a dead-letter queue", "expect": {"intent": "create_sqs_queue", "action": ["ready"], "params": {"dead_letter_queue": true}}}
+{"id": "sqs-02", "message": "Create a FIFO queue for order events that keeps messages for 7 days", "expect": {"intent": "create_sqs_queue", "action": ["ready"], "params": {"fifo": true, "retention_days": 7}}}
+{"id": "sqs-03", "message": "I need a message queue between my API and a worker, 2 minute visibility timeout", "expect": {"intent": "create_sqs_queue", "action": ["ready"], "params": {"visibility_timeout_s": 120}}}
+{"id": "sqs-04", "message": "What's the difference between an SQS standard and FIFO queue?", "expect": {"intent": "qa", "action": ["answer"], "params": {}}}
+{"id": "os-01", "message": "Create an OpenSearch cluster", "expect": {"intent": "create_opensearch", "action": ["clarification"], "params": {}, "asks": ["cost_ack"]}}
+{"id": "os-02", "message": "Build me a search domain on OpenSearch with 20 GB, I know it's billed hourly", "expect": {"intent": "create_opensearch", "action": ["ready"], "params": {"volume_gb": 20, "cost_ack": true}}}
+{"id": "os-03", "message": "How do I sign requests to Amazon OpenSearch?", "expect": {"intent": "qa", "action": ["answer"], "params": {}}}
+{"id": "res-01", "message": "What do I have deployed in my AWS account?", "expect": {"intent": "list_resources", "action": ["resources"], "params": {}}}
+{"id": "res-02", "message": "Show me my buckets and queues", "expect": {"intent": "list_resources", "action": ["resources"], "params": {}}}

@@ -133,3 +133,13 @@ def test_messages_are_counted_per_user(handler):
     _, s = call(handler, "POST", "/sessions")
     call(handler, "POST", f"/sessions/{s['id']}/messages", body={"content": "How do I deploy?"})
     assert lh.limits.hits == [("alice", "message")]
+
+
+def test_actions_count_against_the_action_limit(handler, monkeypatch):
+    from infrapilot_api import lambda_handler as lh
+
+    monkeypatch.setattr(lh, "limits", FakeLimits(full={"action"}))
+    for path, body in (("actions/message", {"body": "hi"}), ("actions/upload", {"filename": "a.txt"})):
+        r = handler(event("POST", f"/requests/abcdefghij/{path}", body=body), Context())
+        assert r["statusCode"] == 429, r
+    assert [k for _, k in lh.limits.hits] == ["action", "action"]
