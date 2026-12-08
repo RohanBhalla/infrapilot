@@ -48,14 +48,14 @@ def _queue(name: str, fifo: bool, retention_s: int, visibility_s: int | None = N
     return out
 
 
-def _https_only(queues: list[str]) -> list[str]:
-    out = ["", "  # Refuse plain-HTTP requests.", "  QueuePolicy:", "    Type: AWS::SQS::QueuePolicy", "    Properties:",
-           "      Queues:", *(f"        - !Ref {q}" for q in queues),
-           "      PolicyDocument:", '        Version: "2012-10-17"', "        Statement:",
-           "          - Sid: HttpsOnly", "            Effect: Deny", '            Principal: "*"',
-           "            Action: sqs:*", "            Resource:", *(f"              - !GetAtt {q}.Arn" for q in queues),
-           "            Condition:", "              Bool:", '                aws:SecureTransport: "false"']
-    return out
+def _https_only(queue: str) -> list[str]:
+    """Refuse plain HTTP. One policy per queue: SQS allows exactly one resource (the queue itself) per statement."""
+    return ["", f"  # Refuse plain-HTTP requests to {queue}.", f"  {queue}Policy:", "    Type: AWS::SQS::QueuePolicy",
+            "    Properties:", "      Queues:", f"        - !Ref {queue}",
+            "      PolicyDocument:", '        Version: "2012-10-17"', "        Statement:",
+            "          - Sid: HttpsOnly", "            Effect: Deny", '            Principal: "*"',
+            "            Action: sqs:*", f"            Resource: !GetAtt {queue}.Arn",
+            "            Condition:", "              Bool:", '                aws:SecureTransport: "false"']
 
 
 def _template(fifo: bool, dlq: bool, retention_days: int, visibility_s: int) -> str:
@@ -75,7 +75,8 @@ def _template(fifo: bool, dlq: bool, retention_days: int, visibility_s: int) -> 
     if dlq:
         out += ["      RedrivePolicy:", "        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn",
                 f"        maxReceiveCount: {MAX_RECEIVES}"]
-    out += _https_only(["Queue", "DeadLetterQueue"] if dlq else ["Queue"])
+    for queue in (["Queue", "DeadLetterQueue"] if dlq else ["Queue"]):
+        out += _https_only(queue)
 
     if dlq:
         out += ["", "  # Any message in the dead-letter queue means something failed to process it.",
