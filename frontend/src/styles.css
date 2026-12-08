@@ -1100,3 +1100,21 @@ h1 {
 a.copy-button {
   text-decoration: none;
 }
+
+.setup-howto {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  color: #4b5d66;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.setup-input {
+  flex: 1 1 280px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid #cfdcdc;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+}

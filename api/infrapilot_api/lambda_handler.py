@@ -12,6 +12,7 @@ SecureString name) and GITHUB_SAMPLE_REPO (the repo workflows are opened in as p
 GITHUB_APP_ID, GITHUB_APP_CLIENT_ID, GITHUB_APP_SLUG, GITHUB_APP_KEY_PARAM and
 GITHUB_APP_SECRET_PARAM (SSM SecureString names) turn on the InfraPilot GitHub App: connecting
 GitHub, reading users' private repos and opening pull requests in their own repos.
+ACCESS_TEMPLATE_URL (the public S3 URL of the customer access template) turns on connecting AWS.
 INFRAPILOT_CHAT_QUEUE (SQS URL) enables queued messages and the authenticated job status route.
 """
 
@@ -27,7 +28,7 @@ from aws_lambda_powertools.utilities import parameters
 from pydantic import ValidationError
 
 from .artifacts import S3PlanStore, S3SiteUploads
-from .connections import Connections, GitHubCallbackIn
+from .connections import AwsRoleIn, Connections, GitHubCallbackIn
 from .aws_deployer import StepFunctionsDeployer
 from .deploy_requests import DynamoRequestStore
 from .deploys import DeployRequestIn, DeployService, RejectIn
@@ -83,7 +84,8 @@ github_app = GitHubApp(
     lambda: parameters.get_parameter(os.environ["GITHUB_APP_KEY_PARAM"], decrypt=True),
     lambda: parameters.get_parameter(os.environ["GITHUB_APP_SECRET_PARAM"], decrypt=True),
 ) if os.environ.get("GITHUB_APP_ID") else None
-connections = Connections(chat.store.table, github_app)
+connections = Connections(chat.store.table, github_app,
+                          access_template_url=os.environ.get("ACCESS_TEMPLATE_URL"))
 if github_app:
     chat.repo_token = connections.token_for  # the chat can read the user's private repos
 pulls = PullRequestService(
@@ -230,6 +232,17 @@ def start_github():
 def finish_github():
     body = GitHubCallbackIn.model_validate_json(app.current_event.body or "")
     return _json(200, connections.finish_github(_user(), body))
+
+
+@app.post("/connections/aws/start")
+def start_aws():
+    return _json(200, connections.start_aws(_user()))
+
+
+@app.post("/connections/aws")
+def finish_aws():
+    body = AwsRoleIn.model_validate_json(app.current_event.body or "")
+    return _json(200, connections.finish_aws(_user(), body))
 
 
 @app.get("/connections/github/repos")

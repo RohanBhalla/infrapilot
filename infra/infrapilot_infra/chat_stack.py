@@ -37,6 +37,7 @@ from aws_cdk import (
 from constructs import Construct
 
 from .chat_bundle import chat_code
+from .customer_access import ACCESS_ROLE, TEMPLATE_KEY, customer_access_template
 from .deploy_workflow import DeployWorkflow
 from .helpers import describe_cdk_helpers
 from .monitoring import Monitoring
@@ -87,9 +88,29 @@ class ChatStack(Stack):
         app_urls = [site_url, f"{site_url}/", LOCAL_DEV, f"{LOCAL_DEV}/"]
 
         # Login: Cognito hosted sign-in. Users are added by the team, not self-registered.
+        # Anyone can sign up (TA feedback: a product people onboard to themselves). Email is
+        # verified with a code; the per-user rate limits and the budget cap what one account can use.
+        # Email isn't a required field on this pool (that can't change without replacing it), so a
+        # small check refuses a sign-up without one.
+        signup_check = lambda_.Function(
+            self, "SignUpCheck",
+            description="InfraPilot sign-up check: every new account needs an email address",
+            runtime=lambda_.Runtime.PYTHON_3_12, architecture=lambda_.Architecture.ARM_64,
+            handler="index.handler", timeout=Duration.seconds(5), memory_size=128,
+            code=lambda_.Code.from_inline(
+                "def handler(event, context):\n"
+                "    if not event['request'].get('userAttributes', {}).get('email'):\n"
+                "        raise Exception('Please sign up with an email address.')\n"
+                "    return event\n"))
         users = cognito.UserPool(
             self, "Users",
-            self_sign_up_enabled=False,
+            self_sign_up_enabled=True,
+            auto_verify=cognito.AutoVerifiedAttrs(email=True),
+            user_verification=cognito.UserVerificationConfig(
+                email_subject="Your InfraPilot verification code",
+                email_body="Your InfraPilot verification code is {####}",
+                email_style=cognito.VerificationEmailStyle.CODE),
+            lambda_triggers=cognito.UserPoolTriggers(pre_sign_up=signup_check),
             sign_in_aliases=cognito.SignInAliases(username=True, email=True),
             account_recovery=cognito.AccountRecovery.EMAIL_ONLY,
             removal_policy=RemovalPolicy.DESTROY,
@@ -281,6 +302,25 @@ class ChatStack(Stack):
             resources=[self.format_arn(service="ssm", resource="parameter", resource_name=name.lstrip("/"))
                        for name in (GITHUB_TOKEN_PARAM, GITHUB_APP_KEY_PARAM, GITHUB_APP_SECRET_PARAM)]))
 
+        # Connecting a user's AWS account (customer_access.py): the template they run there, in a
+        # bucket where only onboarding/ is public (CloudFormation's quick-create link needs an S3 URL).
+        public = s3.Bucket(
+            self, "PublicFiles",
+            block_public_access=s3.BlockPublicAccess(block_public_acls=True, ignore_public_acls=True,
+                                                     block_public_policy=False, restrict_public_buckets=False),
+            enforce_ssl=True, removal_policy=RemovalPolicy.DESTROY, auto_delete_objects=True)
+        public.add_to_resource_policy(iam.PolicyStatement(
+            actions=["s3:GetObject"], principals=[iam.AnyPrincipal()],
+            resources=[public.arn_for_objects("onboarding/*")]))
+        s3deploy.BucketDeployment(
+            self, "AccessTemplate", destination_bucket=public, prune=False,
+            sources=[s3deploy.Source.json_data(TEMPLATE_KEY, customer_access_template(self.account))])
+        chat_fn.add_environment(
+            "ACCESS_TEMPLATE_URL", f"https://{public.bucket_name}.s3.amazonaws.com/{TEMPLATE_KEY}")
+        # Only the InfraPilotAccess role in a user's account, and only with their external ID (their trust policy).
+        chat_fn.add_to_role_policy(iam.PolicyStatement(
+            actions=["sts:AssumeRole"], resources=[f"arn:{self.partition}:iam::*:role/{ACCESS_ROLE}"]))
+
         # API: Cognito checks the token before the Lambda runs; /health stays open.
         api = apigw.HttpApi(
             self, "Api",
@@ -318,6 +358,8 @@ class ChatStack(Stack):
                              ("/connections/github/start", apigw.HttpMethod.POST),
                              ("/connections/github", apigw.HttpMethod.POST),
                              ("/connections/github/repos", apigw.HttpMethod.GET),
+                             ("/connections/aws/start", apigw.HttpMethod.POST),
+                             ("/connections/aws", apigw.HttpMethod.POST),
                              ("/connections/{kind}", apigw.HttpMethod.DELETE)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
 
