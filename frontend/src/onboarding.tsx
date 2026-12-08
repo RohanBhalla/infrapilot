@@ -146,11 +146,8 @@ export function Setup({
           )}
         </Step>
 
-        <Step n={2} done={false} title="Connect your AWS account">
-          <p className="deploy-muted">
-            Coming next: one click creates a limited role in your AWS account, so InfraPilot can deploy there after you
-            approve each change. Until then, plans can be tried in a free 4-hour sandbox.
-          </p>
+        <Step n={2} done={Boolean(conns?.aws)} title="Connect your AWS account">
+          <AwsStep conns={conns} onChange={onChange} />
         </Step>
 
         <Step n={3} done={false} title="Pick a repo and start">
@@ -199,5 +196,111 @@ export function Setup({
         {github ? "Go to the chat" : "Skip for now and just try it"}
       </button>
     </div>
+  );
+}
+
+const ROLE_ARN = /^arn:aws:iam::\d{12}:role\/InfraPilotAccess$/;
+
+function AwsStep({ conns, onChange }: { conns: Connections | null; onChange: (c: Connections) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const [roleArn, setRoleArn] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const aws = conns?.aws ?? null;
+
+  async function openConsole() {
+    setProblem(null);
+    // Open the tab right away (a popup opened after an await can be blocked), then point it at the link.
+    const tab = window.open("about:blank", "_blank");
+    try {
+      const { launch_url } = await connections.startAws();
+      if (tab) tab.location.href = launch_url;
+      else window.location.assign(launch_url);
+      setOpened(true);
+    } catch (err) {
+      tab?.close();
+      setProblem(err instanceof Error ? err.message : "Couldn't make the AWS link.");
+    }
+  }
+
+  async function verify() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      onChange(await connections.finishAws(roleArn.trim()));
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : "Couldn't check that role.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    setBusy(true);
+    try {
+      onChange(await connections.disconnect("aws"));
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : "Couldn't disconnect AWS.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (aws) {
+    return (
+      <>
+        <p>
+          Connected to AWS account <strong>{aws.account_id}</strong>. InfraPilot can create <code>infrapilot-*</code>{" "}
+          stacks there, and only after you approve each change.
+        </p>
+        <div className="setup-actions">
+          <button className="copy-button" type="button" disabled={busy} onClick={() => void disconnect()}>
+            Disconnect
+          </button>
+        </div>
+        <p className="deploy-muted">
+          To remove InfraPilot's access completely, delete the <code>InfraPilotAccess</code> stack in that account.
+        </p>
+        {problem && <p className="deploy-inline-error">{problem}</p>}
+      </>
+    );
+  }
+  if (!conns?.aws_available) {
+    return <p className="deploy-muted">Connecting AWS isn't set up on this InfraPilot yet.</p>;
+  }
+  return (
+    <>
+      <p>
+        One stack in your AWS account creates a role that only InfraPilot can use, with an ID only you have. It can
+        create, preview and delete <code>infrapilot-*</code> stacks, and nothing else in your account. You approve every
+        change before it runs.
+      </p>
+      <ol className="setup-howto">
+        <li>
+          <button className="auth-button" type="button" onClick={() => void openConsole()}>
+            Open the AWS console ↗
+          </button>{" "}
+          (sign in to the account you want to use)
+        </li>
+        <li>
+          Tick <em>"I acknowledge that AWS CloudFormation might create IAM resources with custom names"</em>, then
+          click <strong>Create stack</strong>. It takes about a minute.
+        </li>
+        <li>
+          When it says <code>CREATE_COMPLETE</code>, open the <strong>Outputs</strong> tab and copy <code>RoleArn</code>.
+        </li>
+      </ol>
+      <div className="setup-actions">
+        <input className="setup-input" placeholder="arn:aws:iam::123456789012:role/InfraPilotAccess"
+               aria-label="Role ARN from the stack's Outputs" value={roleArn}
+               onChange={(e) => setRoleArn(e.target.value)} />
+        <button className="auth-button" type="button" disabled={busy || !ROLE_ARN.test(roleArn.trim())}
+                onClick={() => void verify()}>
+          {busy ? "Checking…" : "Verify"}
+        </button>
+      </div>
+      {opened && !roleArn && <p className="deploy-muted">The AWS console opened in a new tab. Come back here with the RoleArn.</p>}
+      {problem && <p className="deploy-inline-error">{problem}</p>}
+    </>
   );
 }

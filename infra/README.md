@@ -72,6 +72,13 @@ read -s "SECRET?Client secret: " && aws ssm put-parameter --region us-east-1 \
   --name /infrapilot/github-app-client-secret --type SecureString --value "$SECRET" && unset SECRET
 ```
 
+Users connect their own AWS account with the template in `customer_access.py`. The chat stack
+publishes it to the only public folder we have (`onboarding/` in the `PublicFiles` bucket), because
+CloudFormation's one-click "quick-create" link only accepts an S3 URL. Setup gives each user a link
+with their own external ID; the stack makes the `InfraPilotAccess` role (only our account, only
+with that ID), the `InfraPilotDeploy` role CloudFormation uses, and the `InfraPilotBoundary`
+permissions boundary. Deleting the stack removes InfraPilot's access.
+
 Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
 deploys with:
 

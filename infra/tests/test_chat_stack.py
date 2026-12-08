@@ -71,6 +71,8 @@ def test_session_routes_need_cognito_and_health_does_not(built):
         "POST /connections/github/start": "JWT",
         "POST /connections/github": "JWT",
         "GET /connections/github/repos": "JWT",
+        "POST /connections/aws/start": "JWT",
+        "POST /connections/aws": "JWT",
         "DELETE /connections/{kind}": "JWT",
         "POST /requests": "JWT",
         "GET /requests": "JWT",
@@ -110,7 +112,7 @@ def test_api_is_throttled(built):
 
 def test_website_upload_includes_config(built):
     _, t = built
-    t.resource_count_is("Custom::CDKBucketDeployment", 1)
+    t.resource_count_is("Custom::CDKBucketDeployment", 2)  # the website, and the AWS access template
 
 
 
@@ -131,7 +133,7 @@ def test_config_sets_the_sites_own_sign_in_redirect(tmp_path, monkeypatch):
 
 def test_missing_build_skips_upload_with_a_warning(tmp_path):
     stack, t = synth(tmp_path / "missing")
-    t.resource_count_is("Custom::CDKBucketDeployment", 0)
+    t.resource_count_is("Custom::CDKBucketDeployment", 1)  # only the AWS access template
     Annotations.from_stack(stack).has_warning("*", Match.string_like_regexp("npm run build"))
 
 
@@ -167,7 +169,7 @@ def test_artifacts_bucket_is_private_and_expires_plans(built):
 def test_every_lambda_has_a_description(built):
     _, t = built
     functions = t.find_resources("AWS::Lambda::Function")
-    assert len(functions) == 7  # API, worker, validator, sandbox ops, janitor and the two CDK helpers
+    assert len(functions) == 8  # API, worker, validator, sandbox ops, janitor, sign-up check, two CDK helpers
     assert all(f["Properties"].get("Description", "").startswith("InfraPilot") for f in functions.values())
 
 
@@ -288,3 +290,30 @@ def test_the_api_can_use_up_github_state_values_and_disconnect(built):
     sessions = [s for s in policy["PolicyDocument"]["Statement"] if "Sessions" in str(s["Resource"])]
     actions = {a for s in sessions for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
     assert {"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"} <= actions
+
+
+def test_the_access_template_is_public_but_nothing_else_in_its_bucket(built):
+    _, t = built
+    policies = [p["Properties"]["PolicyDocument"]["Statement"] for p in t.find_resources("AWS::S3::BucketPolicy").values()]
+    public = [s for st in policies for s in st if s.get("Principal") in ("*", {"AWS": "*"}) and s["Effect"] == "Allow"]
+    assert len(public) == 1 and public[0]["Action"] == "s3:GetObject" and "/onboarding/*" in str(public[0]["Resource"])
+    api = next(f["Properties"] for f in t.find_resources("AWS::Lambda::Function").values()
+               if f["Properties"].get("Handler") == "infrapilot_api.lambda_handler.lambda_handler")
+    assert "onboarding/infrapilot-access.json" in str(api["Environment"]["Variables"]["ACCESS_TEMPLATE_URL"])
+
+
+def test_the_api_can_assume_only_the_infrapilot_access_role(built):
+    _, t = built
+    statements = [s for p in t.find_resources("AWS::IAM::Policy").values()
+                  for s in p["Properties"]["PolicyDocument"]["Statement"]]
+    assume = [s for s in statements if s["Action"] == "sts:AssumeRole"]
+    assert assume and all(str(s["Resource"]).endswith(":role/InfraPilotAccess']}") or
+                          "role/InfraPilotAccess" in str(s["Resource"]) for s in assume)
+
+
+def test_anyone_can_sign_up_with_a_verified_email(built):
+    _, t = built
+    pool = next(iter(t.find_resources("AWS::Cognito::UserPool").values()))["Properties"]
+    assert pool["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is False
+    assert pool["AutoVerifiedAttributes"] == ["email"]
+    assert "PreSignUp" in pool["LambdaConfig"]

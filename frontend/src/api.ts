@@ -243,9 +243,13 @@ export const pullRequests = {
 
 export type GitHubConnection = { login: string; installations: { id: number; account: string }[] };
 
+export type AwsConnection = { account_id: string; role_arn: string };
+
 export type Connections = {
   github: GitHubConnection | null;
   github_app: string | null;
+  aws: AwsConnection | null;
+  aws_available: boolean;
   install_url?: string; // signed in with GitHub, but the app isn't installed yet: go here next
 };
 
@@ -256,7 +260,9 @@ export const connections = {
   startGitHub: () => post<{ install_url: string; authorize_url: string }>("/connections/github/start"),
   finishGitHub: (code: string, state: string) => post<Connections>("/connections/github", { code, state }),
   repos: () => request<Repo[]>("/connections/github/repos"),
-  disconnect: (kind: "github") => request<Connections>(`/connections/${kind}`, { method: "DELETE" }),
+  startAws: () => post<{ launch_url: string }>("/connections/aws/start"),
+  finishAws: (roleArn: string) => post<Connections>("/connections/aws", { role_arn: roleArn }),
+  disconnect: (kind: "github" | "aws") => request<Connections>(`/connections/${kind}`, { method: "DELETE" }),
 };
 
 export const deploys = {

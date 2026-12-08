@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from moto import mock_aws
 
-from infrapilot_api.connections import Connections, GitHubCallbackIn
+from infrapilot_api.connections import AwsRoleIn, Connections, GitHubCallbackIn
 from infrapilot_api.github_app import GitHubApp
 from infrapilot_api.service import BadRequest, NotFound
 
@@ -203,3 +203,79 @@ def test_the_chat_reads_a_linked_repo_with_the_users_app_token():
     assert reader.token == "inst-11" and asked == [("alice", "me/app")]
     assert chat._reader("alice", "Containerize github.com/other/repo") is None  # public reader then
     assert chat._reader("alice", "no link here") is None
+
+
+# AWS ------------------------------------------------------------------------------------------
+
+TEMPLATE = "https://infrapilot-public.s3.amazonaws.com/onboarding/infrapilot-access.json"
+ROLE = "arn:aws:iam::123456789012:role/InfraPilotAccess"  # moto's account
+
+
+class RefusingSts:
+    def __init__(self):
+        self.calls = []
+
+    def assume_role(self, **kw):
+        from botocore.exceptions import ClientError
+
+        self.calls.append(kw)
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "AssumeRole")
+
+
+def test_connect_aws_link_carries_a_stable_per_user_external_id(table):
+    import urllib.parse
+
+    conns = Connections(table, None, clock=lambda: NOW, access_template_url=TEMPLATE)
+    first = conns.start_aws("alice")["launch_url"]
+    assert first.startswith("https://console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/quickcreate?")
+    q = urllib.parse.parse_qs(first.split("quickcreate?")[1])
+    assert q["templateURL"] == [TEMPLATE] and q["stackName"] == ["InfraPilotAccess"]
+    assert len(q["param_ExternalId"][0]) >= 16
+    assert conns.start_aws("alice")["launch_url"] == first  # same ID on a second try
+    assert conns.start_aws("bob")["launch_url"] != first  # every user has their own
+    assert conns.get("alice")["aws"] is None and conns.get("alice")["aws_available"] is True
+
+
+def test_verifying_assumes_the_role_with_the_users_external_id(table):
+    conns = Connections(table, None, clock=lambda: NOW, access_template_url=TEMPLATE)
+    link = conns.start_aws("alice")["launch_url"]
+    external_id = link.split("param_ExternalId=")[1]
+    out = conns.finish_aws("alice", AwsRoleIn(role_arn=f"  {ROLE} "))
+    assert out["aws"] == {"account_id": "123456789012", "role_arn": ROLE}
+    session = conns.aws_session("alice")
+    assert session.get_credentials().access_key  # temporary keys from the role
+    sts = RefusingSts()
+    conns._sts = sts
+    with pytest.raises(BadRequest, match="can't reach AWS account 123456789012"):  # e.g. stack deleted
+        conns.aws_session("alice")
+    assert sts.calls[0]["ExternalId"] == external_id and sts.calls[0]["RoleArn"] == ROLE
+
+
+def test_a_role_that_refuses_us_or_a_wrong_arn_is_not_saved(table):
+    conns = Connections(table, None, clock=lambda: NOW, access_template_url=TEMPLATE, sts=RefusingSts())
+    with pytest.raises(BadRequest, match="Start from the Connect AWS button"):
+        conns.finish_aws("alice", AwsRoleIn(role_arn=ROLE))
+    conns.start_aws("alice")
+    with pytest.raises(BadRequest, match="couldn't use that role"):
+        conns.finish_aws("alice", AwsRoleIn(role_arn=ROLE))
+    with pytest.raises(BadRequest, match="doesn't look like"):
+        conns.finish_aws("alice", AwsRoleIn(role_arn="arn:aws:iam::123456789012:role/Admin"))
+    assert conns.get("alice")["aws"] is None
+    with pytest.raises(BadRequest, match="Connect your AWS account"):
+        conns.aws_session("alice")
+
+
+def test_disconnecting_aws(table):
+    conns = Connections(table, None, clock=lambda: NOW, access_template_url=TEMPLATE)
+    conns.start_aws("alice")
+    conns.finish_aws("alice", AwsRoleIn(role_arn=ROLE))
+    assert conns.disconnect("alice", "aws")["aws"] is None
+
+
+def test_without_the_template_connecting_aws_is_not_offered(table):
+    from infrapilot_api.service import Unavailable
+
+    conns = Connections(table, None)
+    assert conns.get("alice")["aws_available"] is False
+    with pytest.raises(Unavailable):
+        conns.start_aws("alice")
