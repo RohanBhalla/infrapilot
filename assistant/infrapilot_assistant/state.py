@@ -31,7 +31,7 @@ class Question(BaseModel):
 
 class Turn(BaseModel):
     """What the assistant decided for one message."""
-    type: Literal["answer", "clarification", "confirmation", "ready", "out_of_scope", "teardown"]
+    type: Literal["answer", "clarification", "confirmation", "ready", "out_of_scope", "teardown", "resources"]
     intent: str
     confidence: float
     standalone_question: str

@@ -27,6 +27,7 @@ from aws_lambda_powertools.logging.utils import copy_config_to_registered_logger
 from aws_lambda_powertools.utilities import parameters
 from pydantic import ValidationError
 
+from .actions import MessageIn as QueueMessageIn, ResourceActions, UploadCheckIn, UploadIn
 from .artifacts import S3PlanStore, S3SiteUploads
 from .connections import AwsRoleIn, Connections, GitHubCallbackIn
 from .aws_deployer import AccountDeployer, StepFunctionsDeployer
@@ -91,6 +92,8 @@ deploys = DeployService(DynamoRequestStore(os.environ["REQUESTS_TABLE"]), plans,
                         account_deployer, connections.account_id) \
     if os.environ.get("REQUESTS_TABLE") else None
 chat.deploys = deploys  # "delete my site" in the chat
+actions = ResourceActions(deploys, lambda user: connections.aws_session(user, 900), connections.account_id) \
+    if deploys else None
 if github_app:
     chat.repo_token = connections.token_for  # the chat can read the user's private repos
 pulls = PullRequestService(
@@ -214,6 +217,33 @@ def teardown_request(request_id: str):
 def request_logs(request_id: str):
     after = app.current_event.get_query_string_value("next")
     return _json(200, _deploys().logs(_user(), request_id, after[:200] if after else None))
+
+
+def _actions() -> ResourceActions:
+    if actions is None:
+        raise Unavailable("actions aren't set up")
+    return actions
+
+
+@app.post("/requests/<request_id>/actions/upload")
+def action_upload_link(request_id: str):
+    body = UploadIn.model_validate_json(app.current_event.body or "")
+    limits.hit(_user(), "action")
+    return _json(200, _actions().upload_link(_user(), request_id, body))
+
+
+@app.post("/requests/<request_id>/actions/upload/check")
+def action_upload_check(request_id: str):
+    body = UploadCheckIn.model_validate_json(app.current_event.body or "")
+    return _json(200, _actions().check_upload(_user(), request_id, body))
+
+
+@app.post("/requests/<request_id>/actions/message")
+def action_send_message(request_id: str):
+    raw = app.current_event.body
+    body = QueueMessageIn.model_validate_json(raw) if raw else QueueMessageIn()
+    limits.hit(_user(), "action")
+    return _json(200, _actions().send_message(_user(), request_id, body))
 
 
 @app.post("/pull-requests")

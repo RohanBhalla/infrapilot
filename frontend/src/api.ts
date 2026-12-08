@@ -51,7 +51,8 @@ export type ReplyType =
   | "confirmation"
   | "ready"
   | "out_of_scope"
-  | "teardown";
+  | "teardown"
+  | "resources";
 
 export type Validation = {
   tool: string;
@@ -206,6 +207,10 @@ export type DeployRequest = {
 /** Where to send a site zip: a form POST straight to S3 on AWS, a PUT to the local API in dev. */
 export type UploadLink = { method: "POST" | "PUT"; url: string; fields: Record<string, string>; max_bytes: number };
 
+export type BucketUpload = { url: string; fields: Record<string, string>; key: string; bucket: string; max_bytes: number };
+export type UploadedFile = { bucket: string; key: string; size: number; uri: string };
+export type SentMessage = { queue: string; message_id: string };
+
 export type StackEvent = {
   id: string;
   at: string;
@@ -305,6 +310,26 @@ export const deploys = {
     if (!response.ok) throw new Error(`The upload failed (${response.status}). Try again.`);
     return post<DeployRequest>(`${req(id)}/upload/check`);
   },
+  /** Put a file in the bucket this deploy made in the user's account: straight from the browser to S3. */
+  uploadToBucket: async (id: string, file: File): Promise<UploadedFile> => {
+    const link = await post<BucketUpload>(`${req(id)}/actions/upload`, { filename: file.name });
+    if (file.size > link.max_bytes) {
+      throw new Error(`The file is larger than ${Math.round(link.max_bytes / 2 ** 20)} MB.`);
+    }
+    const form = new FormData();
+    Object.entries(link.fields).forEach(([k, v]) => form.append(k, v));
+    form.append("file", file); // must be last
+    try {
+      // The user's bucket has no CORS rule for this site, so the answer can't be read here ("no-cors");
+      // the check below asks S3 through InfraPilot whether the file arrived.
+      await fetch(link.url, { method: "POST", body: form, mode: "no-cors" });
+    } catch {
+      throw new Error("The upload didn't reach S3. Try again.");
+    }
+    return post<UploadedFile>(`${req(id)}/actions/upload/check`, { key: link.key });
+  },
+  sendTestMessage: (id: string, body?: string) =>
+    post<SentMessage>(`${req(id)}/actions/message`, body ? { body } : {}),
   logs: (id: string, next?: string | null) =>
     request<Logs>(`${req(id)}/logs${next ? `?next=${encodeURIComponent(next)}` : ""}`),
 };

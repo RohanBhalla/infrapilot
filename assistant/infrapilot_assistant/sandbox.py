@@ -227,6 +227,10 @@ def prepare(plan: Plan, request_id: str, boundary_arn: str, target: str = "sandb
     if plan.intent == "deploy_static_site":
         bundle.uploads = {"index.html": ACCOUNT_PAGE if account else SAMPLE_PAGE}
         bundle.upload_to = "BucketName"
+    if "AWS::OpenSearchService::Domain" in types and "DomainName" in (template.get("Parameters") or {}):
+        # A domain's name is its ARN, and the deploy role only manages `infrapilot-*` domains: name it
+        # after the stack (21 characters, within OpenSearch's 28).
+        bundle.parameters["DomainName"] = name
     if not account and "AWS::ECS::Service" in types:
         bundle.build_files, bundle.app_port = _container_build(plan)
     if len(bundle.template_body().encode()) > MAX_TEMPLATE_BYTES:

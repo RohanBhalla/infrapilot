@@ -15,10 +15,13 @@ queues so it scales. One PR per step, each deployed and tested before the next.
 - [x] 1. Chat queue and rate limits: messages go through SQS (at most 3 workers at once, a dead-letter queue and its alarm); per-user limits of 20 messages per 5 minutes, 200 a day, 10 deploys and 10 PRs a day (429 with Retry-After) (#40)
 - [x] 2. GitHub App: a Setup page installs it on your repos (checked with GitHub's user sign-in and a one-time state value); the chat reads private repos you chose; pull requests go to your own repo, with any generated file (#41); one **Connect GitHub** button that always comes back to InfraPilot, and Setup refreshes when you return to the tab (#44)
 - [x] 3. Connect AWS: a one-click CloudFormation stack (`infra/infrapilot_infra/customer_access.py`) creates a limited role in your account, usable only by InfraPilot with your own external ID; Setup verifies it by assuming the role. Anyone can now sign up (email verified with a code) (#45)
-  - [ ] Try it with the personal AWS account
+  - [x] Try it with the personal AWS account (2026-12-08): the role works with the external ID; other buckets, IAM, other stacks and a wrong external ID are refused
 - [x] 4. Deploy to your account: "Deploy to my AWS account" on a plan → a change set preview (the exact list of changes) → Approve and deploy → outputs; Delete (with a confirmation) empties its buckets and deletes the stack. Every AWS call runs in the ops Lambda through the user's role (`account_ops.py`, the `Account` workflow); the access template is now version 2 (#46)
-  - [ ] Try a static site and a Lambda in the personal account
-- [ ] 5. New services and actions: S3 bucket, SQS queue, OpenSearch cluster; upload a file to a bucket, send a test message
+  - [x] Try a static site and a Lambda in the personal account (2026-12-08): both previewed, deployed and answered; Delete removed them; a cancelled preview left nothing behind
+- [x] 5. New services and actions: generators for a private S3 bucket, an SQS queue (dead-letter queue and alarm; FIFO optional) and a small OpenSearch domain (Assignment 3 settings, asks before the hourly cost); **Upload a file** and **Send a test message** on their cards (through the user's role, counted as actions); "what's in my AWS account?" in the chat
+  - [ ] Try a bucket, a queue and OpenSearch in the personal account (delete OpenSearch after: about $0.04/hour)
+  - [x] Re-run the intent eval with the new cases (2026-12-08): 142 cases, intent accuracy 1.00, slot F1 0.944; all 13 new cases right
+- [ ] Repos with the app in a subfolder (e.g. `project/`): find it, and run the generated workflow there
 - [ ] 6. End to end in a second AWS account, docs (decision 007), demo script
 
 ## Earlier: users' own sites ([decision 006](decisions/006-user-code.md))

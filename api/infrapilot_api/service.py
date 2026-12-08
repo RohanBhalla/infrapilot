@@ -27,6 +27,12 @@ log = logging.getLogger(__name__)
 # What a sandbox is, in the chat's "Delete your ...?" question.
 SANDBOX_NAMES = {"deploy_static_site": "static site", "deploy_lambda": "Lambda function",
                  "containerize": "container image repository"}
+# What each deploy is, in the chat's list of the user's resources.
+RESOURCE_NAMES = {**SANDBOX_NAMES, "create_s3_bucket": "S3 bucket", "create_sqs_queue": "SQS queue",
+                  "create_opensearch": "OpenSearch domain", "containerize": "ECR repository"}
+LIVE = ("previewing", "review", "deploying", "deployed", "tearing_down")
+STATUS_WORDS = {"previewing": "preview running", "review": "waiting for your approval", "deploying": "deploying",
+                "deployed": "live", "tearing_down": "being deleted"}
 
 
 class ChatError(Exception):
@@ -124,6 +130,9 @@ class ChatService:
             if turn.state.teardown_id:
                 turn.type = "confirmation"  # "delete it?"; the next "yes" deletes it
 
+        if turn.type == "resources":
+            text = self._resources(user)
+
         plan = None
         if turn.type == "ready":
             plan, text = self._plan(turn, text)
@@ -190,6 +199,26 @@ class ChatService:
             what += ", whose deploy failed"
         return (f"Delete your {what}? Everything in it is deleted, and this can't be undone. "
                 "Reply **yes** to delete it, or **no** to keep it.")
+
+    def _resources(self, user: str) -> str:
+        """"What's in my AWS account?": the user's own-account deploys, newest first, with their outputs.
+        Read from InfraPilot's records; the cards on the Deploys page have the buttons."""
+        if self.deploys is None:
+            return "Listing your resources isn't available here."
+        mine = [r for r in self.deploys.history(user) if r.target == "account" and r.status in LIVE]
+        if not mine:
+            return ("You have nothing from InfraPilot in your AWS account right now. Ask me for a bucket, a queue, "
+                    "a site or a function, then choose **Deploy to my AWS account** on its card.")
+        lines = [f"In your AWS account ({mine[0].account_id}):"]
+        for r in mine:
+            outputs = "; ".join(f"{k}: `{v}`" for k, v in r.outputs.items()
+                                if k in ("BucketName", "QueueUrl", "SiteUrl", "FunctionUrl", "ApiUrl", "DomainEndpoint",
+                                         "RepositoryUri", "FunctionName"))
+            lines.append(f"- **{RESOURCE_NAMES.get(r.intent, 'stack')}** `{r.stack_name}`, "
+                         f"{STATUS_WORDS[r.status]}" + (f": {outputs}" if outputs else ""))
+        lines.append("\nOn the **Deploys** page, a bucket's card has **Upload a file** and a queue's card has "
+                     "**Send a test message**. **Delete from my account** removes any of them.")
+        return "\n".join(lines)
 
     def _plan(self, turn, text: str) -> tuple[Plan | None, str]:
         """Generate the files for a ready task and describe them under the task summary."""

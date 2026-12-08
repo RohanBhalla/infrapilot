@@ -45,7 +45,7 @@ def looks_like_tool_output(message: str) -> bool:
 
 
 OUT_OF_SCOPE = ("I can help with AWS infrastructure and CI/CD: answering questions about GitHub Actions, "
-                "CloudFormation, CDK, ECS, EKS, Lambda, S3 static sites and Docker, and setting those up "
+                "CloudFormation, CDK, ECS, EKS, Lambda, S3, SQS, OpenSearch, static sites and Docker, and setting those up "
                 "for you. What would you like to do?")
 
 
@@ -190,6 +190,9 @@ def step(message: str, state: DialogState, classification: Classification, versi
     if intent.kind == "teardown":  # leaves an unfinished task alone, like a question
         return Turn(type="teardown", teardown="ask", state=state, **base)
 
+    if intent.kind == "resources":  # the Chat API lists them: only it knows the user's deploys
+        return Turn(type="resources", state=state, **base)
+
     if intent.kind == "other":
         return Turn(type="out_of_scope", message=OUT_OF_SCOPE, state=state, **base)
 
@@ -231,10 +234,11 @@ def step(message: str, state: DialogState, classification: Classification, versi
     filled = _apply_repo(intent, state)
     intro = _repo_intro(repo, filled) if repo else ""  # said once, when the repo is first read
 
-    if intent.name == "eks_cluster" and state.params.get("cost_ack") is False:
+    if any(s.consent and state.params.get(s.name) is False for s in intent.slots):
         state.status = "cancelled"
-        return Turn(type="out_of_scope", state=state, message="OK, I won't create an EKS cluster. "
-                    "I can still answer questions about EKS or set up something that isn't billed by the hour.",
+        topic = {"eks_cluster": "EKS", "create_opensearch": "OpenSearch"}.get(intent.name, "it")
+        return Turn(type="out_of_scope", state=state, message=f"OK, I won't create {LABELS[intent.name]}. "
+                    f"I can still answer questions about {topic} or set up something that isn't billed by the hour.",
                     **base)
 
     state.status = "collecting"
