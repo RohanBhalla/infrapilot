@@ -1086,3 +1086,17 @@ h1 {
   color: #9aa9ae;
   cursor: default;
 }
+
+.setup-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #bfe3dc;
+  border-radius: 10px;
+  background: #eef8f6;
+  color: var(--teal-dark);
+  font-size: 13px;
+}
+
+a.copy-button {
+  text-decoration: none;
+}

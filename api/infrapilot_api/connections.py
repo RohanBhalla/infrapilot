@@ -117,8 +117,9 @@ class Connections:
         except OSError as exc:
             raise UpstreamError("GitHub didn't answer. Try again.") from exc
         if not installations:
-            raise BadRequest("InfraPilot isn't installed on any of your GitHub accounts yet. "
-                             "Install it, choose your repos, and you'll come back here.")
+            # Signed in, but not installed yet: send them to the install page next. A new install
+            # comes back here too (user authorization during installation), with a fresh state.
+            return {**self.get(user), "install_url": self.start_github(user)["install_url"]}
         self.table.put_item(Item={**self._key(user, "CONN#github"), "login": login,
                                   "installations": installations, "connected_at": int(self.clock())})
         log.info("github connected", extra={"installations": len(installations)})

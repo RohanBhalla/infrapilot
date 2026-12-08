@@ -151,8 +151,10 @@ def test_a_bad_code_or_no_installation_is_refused(table):
     with pytest.raises(BadRequest, match="didn't accept"):
         conns.finish_github("alice", GitHubCallbackIn(code="stolen", state=state))
     conns, _, state = connect(table, FakeGitHub(installations=()))
-    with pytest.raises(BadRequest, match="isn't installed"):
-        conns.finish_github("alice", GitHubCallbackIn(code="good-code", state=state))
+    out = conns.finish_github("alice", GitHubCallbackIn(code="good-code", state=state))
+    # Signed in but not installed: not connected, and sent on to install it (with a new state).
+    assert out["github"] is None and out["install_url"].startswith("https://github.com/apps/infrapilot-nyu/")
+    assert out["install_url"].split("state=")[1] != state
 
 
 def test_repos_come_from_the_users_installations(table):
