@@ -11,6 +11,8 @@ const POLL_MS = 2000;
 const STATUS_LABEL: Record<RequestStatus, string> = {
   pending: "Waiting for approval",
   rejected: "Rejected",
+  previewing: "Previewing",
+  review: "Review the changes",
   deploying: "Deploying",
   deployed: "Live",
   failed: "Failed",
@@ -246,13 +248,15 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
   }
 
   const { status } = request;
+  const account = request.target === "account";
   const showLog = status !== "pending" && status !== "rejected";
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   return (
-    <section className={`deploy-card deploy-card-${status}`} aria-label="Sandbox deploy">
+    <section className={`deploy-card deploy-card-${status}`} aria-label={account ? "Deploy to your AWS account" : "Sandbox deploy"}>
       <header className="deploy-card-head">
         <div>
-          <strong>Sandbox deploy</strong>
+          <strong>{account ? `Your AWS account ${request.account_id ?? ""}` : "Sandbox deploy"}</strong>
           <code className="deploy-stack">{request.stack_name}</code>
         </div>
         <StatusBadge status={status} />
@@ -260,10 +264,18 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
 
       {status === "pending" && (
         <>
-          <p>
-            This creates the template's resources in InfraPilot's sandbox AWS account, uploads your site or a
-            sample page or function, and deletes everything automatically after 4 hours. You can have one sandbox at a time.
-          </p>
+          {account ? (
+            <p>
+              This creates the template's resources in your AWS account as the stack <code>{request.stack_name}</code>.
+              First InfraPilot shows you exactly what will be created; nothing changes until you approve it. It stays
+              until you delete it, and AWS bills your account for what it uses.
+            </p>
+          ) : (
+            <p>
+              This creates the template's resources in InfraPilot's sandbox AWS account, uploads your site or a
+              sample page or function, and deletes everything automatically after 4 hours. You can have one sandbox at a time.
+            </p>
+          )}
           {plan?.estimated_cost_note && <p className="deploy-cost">{plan.estimated_cost_note}</p>}
           {plan && plan.validations.length > 0 && (
             <ul className="deploy-checks" aria-label="Checks">
@@ -305,13 +317,50 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
                 disabled={busy}
                 onClick={() => void act(() => deploys.approve(request.id))}
               >
-                {busy ? "Starting…" : "Approve and deploy"}
+                {busy ? "Starting…" : account ? "Preview the changes" : "Approve and deploy"}
               </button>
               <button className="auth-button" type="button" disabled={busy} onClick={() => setRejecting(true)}>
                 Reject
               </button>
             </div>
           )}
+        </>
+      )}
+
+      {status === "previewing" && (
+        <p className="deploy-muted">CloudFormation is working out what this will create in your account…</p>
+      )}
+
+      {status === "review" && (
+        <>
+          <p>
+            This is exactly what will happen in account <strong>{request.account_id}</strong>. Nothing has been
+            created yet.
+          </p>
+          <table className="deploy-changes">
+            <thead>
+              <tr><th>Change</th><th>Resource</th><th>Type</th></tr>
+            </thead>
+            <tbody>
+              {(request.changes ?? []).map((c) => (
+                <tr key={c.resource} className={`deploy-change-${c.action?.toLowerCase()}`}>
+                  <td>{c.action}{c.replacement === "True" ? " (replaced)" : ""}</td>
+                  <td><code>{c.resource}</code></td>
+                  <td>{c.type.replace(/^AWS::/, "").replace("::", " ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="deploy-actions">
+            <button className="send-button" type="button" disabled={busy}
+                    onClick={() => void act(() => deploys.approve(request.id))}>
+              {busy ? "Starting…" : "Approve and deploy"}
+            </button>
+            <button className="auth-button" type="button" disabled={busy}
+                    onClick={() => void act(() => deploys.reject(request.id))}>
+              Cancel
+            </button>
+          </div>
         </>
       )}
 
@@ -323,7 +372,7 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
 
       {status === "deployed" && (
         <>
-          <p>Your sandbox is live.</p>
+          <p>{account ? "Live in your AWS account." : "Your sandbox is live."}</p>
           <Outputs outputs={request.outputs} />
         </>
       )}
@@ -332,9 +381,35 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
         <p className="deploy-inline-error">{request.error ?? "The deploy failed."}</p>
       )}
 
-      {status === "torn_down" && <p className="deploy-muted">The sandbox and everything in it was deleted.</p>}
+      {status === "torn_down" && (
+        <p className="deploy-muted">
+          {account ? "The stack and everything in it was deleted from your account." : "The sandbox and everything in it was deleted."}
+        </p>
+      )}
 
-      {(status === "deployed" || status === "failed") && (
+      {account && (status === "deployed" || status === "failed") && (
+        <div className="deploy-actions">
+          {confirmDelete ? (
+            <>
+              <button className="auth-button deploy-danger" type="button" disabled={busy}
+                      onClick={() => void act(() => deploys.teardown(request.id))}>
+                {busy ? "Starting…" : "Yes, delete it and its data"}
+              </button>
+              <button className="auth-button" type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                Keep it
+              </button>
+              <span className="deploy-muted">Files in its buckets are deleted too. This can't be undone.</span>
+            </>
+          ) : (
+            <button className="auth-button deploy-danger" type="button" disabled={busy}
+                    onClick={() => setConfirmDelete(true)}>
+              Delete from my account
+            </button>
+          )}
+        </div>
+      )}
+
+      {!account && (status === "deployed" || status === "failed") && (
         <div className="deploy-actions">
           <button
             className="auth-button deploy-danger"
@@ -358,22 +433,24 @@ type PanelProps = {
   sessionId: string;
   message: ChatMessage;
   plan?: Plan;
+  /** The user's connected AWS account, if any: offers "Deploy to my AWS account". */
+  awsAccount?: string;
   request?: DeployRequest;
   onChange: (request: DeployRequest) => void;
   onFeedback: (feedback: string) => void;
 };
 
 /** Under a reply with a template: "Try it in a sandbox", then that request's card. */
-export function DeployPanel({ sessionId, message: reply, plan, request, onChange, onFeedback }: PanelProps) {
+export function DeployPanel({ sessionId, message: reply, plan, awsAccount, request, onChange, onFeedback }: PanelProps) {
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const done = !request || request.status === "rejected" || request.status === "torn_down";
 
-  async function start() {
+  async function start(target: "sandbox" | "account" = "sandbox") {
     setBusy(true);
     setRefusal(null);
     try {
-      onChange(await deploys.create(sessionId, reply.id));
+      onChange(await deploys.create(sessionId, reply.id, target));
     } catch (err) {
       // 422: the sandbox can't run this plan, and the API says why. 404: the plan has expired.
       setRefusal(message(err, "Couldn't start a deploy."));
@@ -387,6 +464,11 @@ export function DeployPanel({ sessionId, message: reply, plan, request, onChange
       {request && <RequestCard request={request} plan={plan} onChange={onChange} onFeedback={onFeedback} />}
       {done && (
         <div className="deploy-start">
+          {awsAccount && (
+            <button className="send-button" type="button" disabled={busy} onClick={() => void start("account")}>
+              {busy ? "Checking the plan…" : `Deploy to my AWS account (${awsAccount})`}
+            </button>
+          )}
           <button className="auth-button" type="button" disabled={busy} onClick={() => void start()}>
             {busy ? "Checking the plan…" : request ? "Deploy again in a sandbox" : "Try it in a sandbox"}
           </button>

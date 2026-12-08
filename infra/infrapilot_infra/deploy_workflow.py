@@ -11,6 +11,9 @@ ops Lambda (api/infrapilot_api/sandbox_handler.py) for status checks and to reco
               [Wait 15 s → Status]* → UPDATE_COMPLETE: Deployed (records the task's address) | else: Failed
     Teardown: Empty buckets → DeleteStack → [Wait 15 s → Status]* → GONE: TornDown | else: TeardownFailed
     Janitor:  every hour, tear down sandboxes past their 4 hours (api/infrapilot_api/janitor.py)
+    Account:  a step in the user's own account (preview, apply, delete, discard), run by the ops Lambda
+              through their InfraPilotAccess role: Start → [Wait 10 s → Check]* → Finish
+              (api/infrapilot_api/account_ops.py). Credentials never appear in the workflow.
 
 Cost: a deploy takes ~15–40 state transitions; 4,000 a month are free, then $0.025 per 1,000.
 An image build is ~2–4 minutes of CodeBuild arm1.small (about $0.0034 a minute), only for container plans.
@@ -30,7 +33,8 @@ POLL = Duration.seconds(15)
 
 
 class DeployWorkflow(Construct):
-    def __init__(self, scope: Construct, construct_id: str, *, code: lambda_.Code, requests, artifacts) -> None:
+    def __init__(self, scope: Construct, construct_id: str, *, code: lambda_.Code, requests, artifacts,
+                 sessions=None) -> None:
         super().__init__(scope, construct_id)
         stack = Stack.of(self)
         a, r, p = stack.account, stack.region, stack.partition
@@ -236,6 +240,32 @@ class DeployWorkflow(Construct):
 
         self.deploy = machine("Deploy", deploy)
         self.teardown = machine("Teardown", teardown)
+
+        # Account: a step in the user's own AWS account ---------------------------------------
+        mode = sfn.JsonPath.string_at("$.mode")
+        account_finish_failed = op("AccountFailed", "account_finish",
+                                   {"request_id": request_id, "mode": mode, "error": sfn.JsonPath.object_at("$.error")})
+        account_start = op("AccountStart", "account_start", {"request_id": request_id, "mode": mode})
+        account_wait = sfn.Wait(self, "AccountWait", time=sfn.WaitTime.duration(Duration.seconds(10)))
+        account_check = op("AccountCheck", "account_check", {"request_id": request_id, "mode": mode}, "$.check")
+        account_finish = op("AccountFinish", "account_finish", {"request_id": request_id, "mode": mode})
+        for step in (account_start, account_check):
+            step.add_catch(account_finish_failed, result_path="$.error")
+        account = account_start.next(account_wait).next(account_check).next(
+            sfn.Choice(self, "AccountDone?")
+            .when(sfn.Condition.boolean_equals("$.check.done", True), account_finish)
+            .otherwise(account_wait))
+        # An OpenSearch domain can take 20+ minutes; nothing InfraPilot makes takes 2 hours.
+        self.account = sfn.StateMachine(
+            self, "Account", definition_body=sfn.DefinitionBody.from_chainable(account), timeout=Duration.hours(2),
+            logs=sfn.LogOptions(destination=logs.LogGroup(
+                self, "AccountLogs", retention=logs.RetentionDays.TWO_WEEKS, removal_policy=RemovalPolicy.DESTROY),
+                level=sfn.LogLevel.ERROR))
+        if sessions is not None:  # the user's connection (role ARN and external ID)
+            sessions.grant(self.ops, "dynamodb:GetItem")
+            self.ops.add_environment("SESSIONS_TABLE", sessions.table_name)
+        self.ops.add_to_role_policy(iam.PolicyStatement(  # only users' InfraPilotAccess roles, with their external ID
+            actions=["sts:AssumeRole"], resources=[f"arn:{p}:iam::*:role/InfraPilotAccess"]))
 
         # Janitor -----------------------------------------------------------------------------
         self.janitor = lambda_.Function(

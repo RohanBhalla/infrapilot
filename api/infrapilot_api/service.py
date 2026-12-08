@@ -173,7 +173,9 @@ class ChatService:
             return ("Deleting your sandbox now. It takes about 3 minutes, and its card on the Deploys page "
                     "shows the progress.")
 
-        active = next((r for r in self.deploys.history(user) if r.status in ACTIVE), None)
+        # Sandboxes only: "delete my site" in the chat never touches the user's own AWS account
+        # (that has its own Delete button, with a confirmation).
+        active = next((r for r in self.deploys.history(user) if r.status in ACTIVE and r.target == "sandbox"), None)
         if active is None:
             return "You don't have a sandbox running, so there's nothing to delete."
         if active.status == "deploying":

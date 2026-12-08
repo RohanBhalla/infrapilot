@@ -191,7 +191,7 @@ def test_sandbox_workflows_create_stacks_only_as_the_sandbox_role(built):
 
     _, t = built
     machines = t.find_resources("AWS::StepFunctions::StateMachine")
-    assert len(machines) == 2
+    assert len(machines) == 3  # sandbox deploy, sandbox teardown, and steps in users' own accounts
     definitions = [json.dumps(m["Properties"]["DefinitionString"]) for m in machines.values()]
     create = next(d for d in definitions if "createStack" in d)
     for expected in ("OnFailure", "DELETE", "CAPABILITY_IAM", "role/InfraPilotSandboxCloudFormation", "ephemeral"):
@@ -219,7 +219,13 @@ def test_janitor_runs_every_hour_and_can_only_start_teardowns(built):
     statements = [s for p in t.find_resources("AWS::IAM::Policy").values()
                   for s in p["Properties"]["PolicyDocument"]["Statement"]]
     starts = [s for s in statements if s["Action"] == "states:StartExecution"]
-    assert starts and all("Deploy" in str(s["Resource"]) or "Teardown" in str(s["Resource"]) for s in starts)
+    assert starts and all(any(m in str(s["Resource"]) for m in ("Deploy", "Teardown", "Account")) for s in starts)
+    janitor_role = next(f["Properties"]["Role"]["Fn::GetAtt"][0] for f in t.find_resources("AWS::Lambda::Function").values()
+                        if f["Properties"].get("Handler") == "infrapilot_api.janitor.handler")
+    janitor = next(p["Properties"] for p in t.find_resources("AWS::IAM::Policy").values()
+                   if {"Ref": janitor_role} in p["Properties"]["Roles"])
+    janitor_starts = [s for s in janitor["PolicyDocument"]["Statement"] if s["Action"] == "states:StartExecution"]
+    assert janitor_starts and all("Teardown" in str(s["Resource"]) for s in janitor_starts)  # never users' accounts
 
 
 def test_validator_is_kept_warm_every_five_minutes(built):
@@ -317,3 +323,19 @@ def test_anyone_can_sign_up_with_a_verified_email(built):
     assert pool["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is False
     assert pool["AutoVerifiedAttributes"] == ["email"]
     assert "PreSignUp" in pool["LambdaConfig"]
+
+
+def test_account_workflow_runs_through_the_ops_lambda_and_its_users_roles(built):
+    _, t = built
+    machines = t.find_resources("AWS::StepFunctions::StateMachine")
+    account = [m for m in machines.values() if "account_start" in str(m["Properties"]["DefinitionString"])]
+    assert len(account) == 1
+    definition = str(account[0]["Properties"]["DefinitionString"])
+    assert "cloudformation" not in definition.lower().replace("infrapilot", "")  # every AWS call is in the ops Lambda
+    statements = [s for p in t.find_resources("AWS::IAM::Policy").values()
+                  for s in p["Properties"]["PolicyDocument"]["Statement"]]
+    assume = [s for s in statements if s["Action"] == "sts:AssumeRole"]
+    assert len(assume) == 2 and all("role/InfraPilotAccess" in str(s["Resource"]) for s in assume)  # API and ops
+    api = next(f["Properties"] for f in t.find_resources("AWS::Lambda::Function").values()
+               if f["Properties"].get("Handler") == "infrapilot_api.lambda_handler.lambda_handler")
+    assert "ACCOUNT_STATE_MACHINE" in api["Environment"]["Variables"]

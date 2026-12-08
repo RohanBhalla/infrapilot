@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from .artifacts import S3PlanStore, S3SiteUploads
 from .connections import AwsRoleIn, Connections, GitHubCallbackIn
-from .aws_deployer import StepFunctionsDeployer
+from .aws_deployer import AccountDeployer, StepFunctionsDeployer
 from .deploy_requests import DynamoRequestStore
 from .deploys import DeployRequestIn, DeployService, RejectIn
 from .dynamo import DynamoSessionStore
@@ -75,10 +75,7 @@ class _NoDeployer:
 
 deployer = StepFunctionsDeployer(os.environ["DEPLOY_STATE_MACHINE"], os.environ["TEARDOWN_STATE_MACHINE"], bucket) \
     if os.environ.get("DEPLOY_STATE_MACHINE") and bucket else _NoDeployer()
-deploys = DeployService(DynamoRequestStore(os.environ["REQUESTS_TABLE"]), plans, deployer,
-                        os.environ.get("SANDBOX_BOUNDARY_ARN", ""), S3SiteUploads(bucket) if bucket else None) \
-    if os.environ.get("REQUESTS_TABLE") else None
-chat.deploys = deploys  # "delete my site" in the chat
+
 github_app = GitHubApp(
     os.environ["GITHUB_APP_ID"], os.environ["GITHUB_APP_CLIENT_ID"], os.environ["GITHUB_APP_SLUG"],
     lambda: parameters.get_parameter(os.environ["GITHUB_APP_KEY_PARAM"], decrypt=True),
@@ -86,6 +83,14 @@ github_app = GitHubApp(
 ) if os.environ.get("GITHUB_APP_ID") else None
 connections = Connections(chat.store.table, github_app,
                           access_template_url=os.environ.get("ACCESS_TEMPLATE_URL"))
+account_deployer = AccountDeployer(os.environ["ACCOUNT_STATE_MACHINE"], bucket,
+                                   lambda user: connections.aws_session(user, 900)) \
+    if os.environ.get("ACCOUNT_STATE_MACHINE") and bucket else None
+deploys = DeployService(DynamoRequestStore(os.environ["REQUESTS_TABLE"]), plans, deployer,
+                        os.environ.get("SANDBOX_BOUNDARY_ARN", ""), S3SiteUploads(bucket) if bucket else None,
+                        account_deployer, connections.account_id) \
+    if os.environ.get("REQUESTS_TABLE") else None
+chat.deploys = deploys  # "delete my site" in the chat
 if github_app:
     chat.repo_token = connections.token_for  # the chat can read the user's private repos
 pulls = PullRequestService(
@@ -165,7 +170,7 @@ def read_message_job(session_id: str, job_id: str):
 def create_request():
     body = DeployRequestIn.model_validate_json(app.current_event.body or "")
     limits.hit(_user(), "deploy")
-    return _json(201, _deploys().create(_user(), body.session_id, body.message_id))
+    return _json(201, _deploys().create(_user(), body.session_id, body.message_id, body.target))
 
 
 @app.get("/requests")

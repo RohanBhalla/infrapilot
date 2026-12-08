@@ -28,6 +28,7 @@ from .generators import lambda_function
 from .plan import Plan
 
 STACK_PREFIX = "ip-sbx-"
+ACCOUNT_PREFIX = "infrapilot-"  # stacks in a user's own account (customer_access.py)
 REQUEST_ID = re.compile(r"[a-z0-9]{10}")
 MAX_TEMPLATE_BYTES = 51_200  # CloudFormation's limit for a template sent in the request body
 
@@ -57,6 +58,28 @@ RESOURCE_TYPES = {
     "AWS::S3::BucketPolicy",
     "AWS::Scheduler::Schedule",
 }
+
+# What InfraPilotDeploy can create in a user's own account (infra/infrapilot_infra/customer_access.py).
+# Running a container needs its image pushed to the user's ECR first (by the generated workflow), so
+# an ECS service isn't deployed from here; the repository is.
+ACCOUNT_RESOURCE_TYPES = (RESOURCE_TYPES - {"AWS::ECS::Service"}) | {
+    "AWS::SQS::Queue",
+    "AWS::SQS::QueuePolicy",
+    "AWS::OpenSearchService::Domain",
+    "AWS::CloudWatch::Alarm",
+}
+
+ACCOUNT_PAGE = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deployed by InfraPilot</title></head>
+<body style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1rem">
+<h1>Your site is live</h1>
+<p>InfraPilot created this S3 + CloudFront site in your AWS account. Replace this page with your
+own build: upload it from InfraPilot, or push to your repo and let the generated workflow do it.</p>
+</body>
+</html>
+"""
 
 SAMPLE_PAGE = """<!doctype html>
 <html lang="en">
@@ -112,10 +135,10 @@ def _tag(loader, suffix, node):
 _CfnLoader.add_multi_constructor("!", _tag)
 
 
-def stack_name(request_id: str) -> str:
+def stack_name(request_id: str, target: str = "sandbox") -> str:
     if not REQUEST_ID.fullmatch(request_id):
         raise ValueError(f"bad request id {request_id!r}")
-    return STACK_PREFIX + request_id
+    return (ACCOUNT_PREFIX if target == "account" else STACK_PREFIX) + request_id
 
 
 def _template_file(plan: Plan):
@@ -167,23 +190,33 @@ def _container_build(plan: Plan) -> tuple[dict[str, str], int]:
     return build, int(port.group(1))
 
 
-def prepare(plan: Plan, request_id: str, boundary_arn: str) -> Bundle:
-    """The sandbox bundle for a plan, or NotDeployable with the reason."""
-    name = stack_name(request_id)
+def prepare(plan: Plan, request_id: str, boundary_arn: str, target: str = "sandbox") -> Bundle:
+    """The bundle for a plan: a sandbox in the team account, or `target="account"` for the user's own
+    account (an `infrapilot-*` stack, through their InfraPilotAccess role). NotDeployable says why not."""
+    account = target == "account"
+    name = stack_name(request_id, target)
+    where = "your account" if account else "the sandbox"
     if not plan.valid:
         raise NotDeployable("This plan failed a check, so it can't be deployed. Ask me to fix it first.")
     template = yaml.load(_template_file(plan).content, Loader=_CfnLoader)
     resources = template.get("Resources") or {}
 
-    unsupported = {r.get("Type", "?") for r in resources.values()} - RESOURCE_TYPES
+    types = {r.get("Type", "?") for r in resources.values()}
+    if account and "AWS::ECS::Service" in types:
+        raise NotDeployable("Running the container needs its image in your ECR repository first. Push it with the "
+                            "generated workflow, or try the whole thing in a sandbox.")
+    unsupported = types - (ACCOUNT_RESOURCE_TYPES if account else RESOURCE_TYPES)
     if unsupported:
         services = sorted({t.split("::")[1] if t.count("::") == 2 else t for t in unsupported})
+        if account:
+            raise NotDeployable(f"InfraPilot can't create {' and '.join(services)} resources in your account yet, "
+                                "so deploy this plan with the setup steps.")
         raise NotDeployable("The sandbox can't create " + " and ".join(services) + " resources yet, so this plan "
                             "can only be deployed to your own account with the setup steps.")
     required = [p for p, spec in (template.get("Parameters") or {}).items() if "Default" not in spec]
     if required:
         raise NotDeployable("This plan needs " + ", ".join(required) + " (for example a certificate for a "
-                            "custom domain), which the sandbox can't provide. Ask for it without that to try it here.")
+                            f"custom domain), which {where} can't provide. Ask for it without that to try it here.")
 
     for resource in resources.values():
         if resource.get("Type") == "AWS::IAM::Role":
@@ -192,10 +225,10 @@ def prepare(plan: Plan, request_id: str, boundary_arn: str) -> Bundle:
 
     bundle = Bundle(request_id=request_id, stack_name=name, template=template)
     if plan.intent == "deploy_static_site":
-        bundle.uploads = {"index.html": SAMPLE_PAGE}
+        bundle.uploads = {"index.html": ACCOUNT_PAGE if account else SAMPLE_PAGE}
         bundle.upload_to = "BucketName"
-    if any(r.get("Type") == "AWS::ECS::Service" for r in resources.values()):
+    if not account and "AWS::ECS::Service" in types:
         bundle.build_files, bundle.app_port = _container_build(plan)
     if len(bundle.template_body().encode()) > MAX_TEMPLATE_BYTES:
-        raise NotDeployable("This template is too large for a sandbox deploy.")
+        raise NotDeployable(f"This template is too large for {where}.")
     return bundle

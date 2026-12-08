@@ -48,7 +48,7 @@ def access_statements(t):
 def test_the_access_role_changes_things_only_through_infrapilot_stacks_and_the_deploy_role(t):
     for st in access_statements(t):
         actions = as_list(st["Action"])
-        if {"cloudformation:CreateChangeSet", "cloudformation:ExecuteChangeSet", "cloudformation:DeleteStack"} & set(actions):
+        if {"cloudformation:CreateChangeSet", "cloudformation:DeleteStack"} & set(actions):
             assert "stack/infrapilot-*/*" in str(st["Resource"])
             assert "cloudformation:RoleArn" in st["Condition"]["StringEquals"]
         assert not any(a.startswith("iam:") and a != "iam:PassRole" for a in actions)
@@ -80,4 +80,11 @@ def test_the_boundary_never_allows_iam(t):
 
 def test_no_cdk_bootstrap_needed_in_the_users_account(t):
     assert "BootstrapVersion" not in t.get("Parameters", {}) and "Rules" not in t
-    assert list(t["Outputs"]) == ["RoleArn"]
+    assert list(t["Outputs"]) == ["RoleArn", "Version"]
+
+
+def test_running_an_approved_change_set_has_no_unsupported_role_condition(t):
+    """AWS doesn't support cloudformation:RoleArn on ExecuteChangeSet; with it, every run was denied."""
+    for st in access_statements(t):
+        if "cloudformation:ExecuteChangeSet" in as_list(st["Action"]):
+            assert "Condition" not in st and "stack/infrapilot-*/*" in str(st["Resource"])

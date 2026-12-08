@@ -79,6 +79,12 @@ with their own external ID; the stack makes the `InfraPilotAccess` role (only ou
 with that ID), the `InfraPilotDeploy` role CloudFormation uses, and the `InfraPilotBoundary`
 permissions boundary. Deleting the stack removes InfraPilot's access.
 
+Deploys into a user's account run in the `Account` state machine: each step (preview a change set,
+run it, delete the stack) is the ops Lambda assuming that user's `InfraPilotAccess` role
+(`api/infrapilot_api/account_ops.py`). When the template changes, bump `TEMPLATE_VERSION` in
+`customer_access.py`; users update their stack with the same template URL (Update → Replace
+current template).
+
 Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
 deploys with:
 
