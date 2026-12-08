@@ -67,6 +67,11 @@ def test_the_queue_has_a_dead_letter_queue_and_an_alarm():
     assert q["SqsManagedSseEnabled"] is True and q["MessageRetentionPeriod"] == 4 * 86400
     assert q["RedrivePolicy"] == {"deadLetterTargetArn": {"Fn::GetAtt": ["DeadLetterQueue", "Arn"]}, "maxReceiveCount": 3}
     assert r["FailedMessagesAlarm"]["Properties"]["MetricName"] == "ApproximateNumberOfMessagesVisible"
+    # SQS refuses a policy statement that names more than one resource (found deploying it, 2026-12-08).
+    for queue in ("Queue", "DeadLetterQueue"):
+        policy = r[f"{queue}Policy"]["Properties"]
+        assert policy["Queues"] == [{"Ref": queue}]
+        assert [st["Resource"] for st in policy["PolicyDocument"]["Statement"]] == [{"Fn::GetAtt": [queue, "Arn"]}]
 
     r = resources(plan("create_sqs_queue", fifo=True, dead_letter_queue=False))
     assert r["Queue"]["Properties"]["FifoQueue"] is True and "DeadLetterQueue" not in r
