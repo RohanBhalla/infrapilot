@@ -159,6 +159,45 @@ A Lambda only where our own code runs. Step Functions calls DynamoDB, CodeBuild 
 
 Everything is serverless and scales out, not up: Lambda runs one instance per concurrent request, DynamoDB on-demand and S3 Vectors grow with use, Step Functions Map (Distributed Map for very large crawls) processes sources in parallel, and CloudFront serves the UI from the edge. Idle cost is close to $0. The first real limits are OpenAI/Bedrock rate quotas and our own 1 req/s per-host crawl politeness.
 
+### Connected to users' own accounts (2026-12, [decision 007](decisions/007-connections.md))
+
+After the TA's feedback, users connect their own GitHub (through the InfraPilot GitHub App) and AWS
+(through a role in their account), and InfraPilot deploys there, previewing every change first.
+
+```mermaid
+flowchart LR
+  subgraph Ours["InfraPilot's AWS account"]
+    UI[React on CloudFront] --> API[API Gateway<br/>Cognito JWT]
+    API --> CHAT[Chat Lambda<br/>rate limits: DynamoDB counters]
+    CHAT --> Q[SQS chat queue<br/>+ dead-letter queue]
+    Q --> W[Worker Lambda<br/>max 3 at once]
+    CHAT --> SF[Step Functions:<br/>Account workflow]
+    SF --> OPS[Ops Lambda]
+    CHAT --> SSM[(SSM: GitHub App key)]
+  end
+  subgraph GH["GitHub"]
+    APP[InfraPilot GitHub App<br/>user's chosen repos]
+  end
+  subgraph Theirs["User's AWS account"]
+    ACC[InfraPilotAccess role<br/>external ID required]
+    DEP[InfraPilotDeploy role<br/>CloudFormation only]
+    STK[infrapilot-* stacks<br/>site · Lambda · S3 · SQS · OpenSearch]
+  end
+  CHAT -- installation token --> APP
+  OPS -- AssumeRole + external ID --> ACC
+  CHAT -- upload link / test message --> ACC
+  ACC -- change set, then execute --> DEP --> STK
+```
+
+| Step | What happens |
+|---|---|
+| Connect | Setup installs the GitHub App and launches the `InfraPilotAccess` stack (quick-create link with the user's external ID); InfraPilot verifies the role by assuming it |
+| Plan | The chat reads the user's private repo through the app and generates checked files (or a bucket, queue or OpenSearch domain) |
+| Preview | "Deploy to my AWS account" creates a change set; the card lists every change |
+| Approve | The change set runs as `InfraPilotDeploy`; the live log shows stack events; outputs appear on the card |
+| Use | Upload a file to a bucket, send a test message to a queue, or ask the chat what's deployed |
+| Delete | Only when the user asks: buckets are emptied, then the stack is deleted |
+
 ---
 
 ## 3. Team split
