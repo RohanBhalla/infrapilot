@@ -12,48 +12,16 @@ import {
   getSession,
   sendMessage,
 } from "./api";
-import type { ChatMessage, Connections, DeployRequest, GeneratedFile, MessageReply, Plan, Repo } from "./api";
+import type { ChatMessage, Connections, DeployRequest, MessageReply, Plan, Repo } from "./api";
 import { Setup, setupSkipped, takeGitHubCallback } from "./onboarding";
-import { DeployPanel, History, PullRequestPanel, hasTemplate, hasWorkflow } from "./deploy";
-import { downloadAll, downloadFile } from "./download";
+import { History, ReplyActions, hasWorkflow } from "./deploy";
+import { downloadAll } from "./download";
+import { FileBlock } from "./files";
 
 const SESSION_KEY = "infrapilot.sessionId";
 
-function FileBlock({ file }: { file: GeneratedFile }) {
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(file.content);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-  }
-
-  return (
-    <figure className="file-block">
-      <figcaption>
-        <code>{file.path}</code>
-        <span className="file-actions">
-          <button type="button" className="copy-button" onClick={copy}>
-            {copied ? "Copied" : "Copy"}
-          </button>
-          <button type="button" className="copy-button" onClick={() => downloadFile(file)}>
-            Download
-          </button>
-        </span>
-      </figcaption>
-      <pre>
-        <code>{file.content}</code>
-      </pre>
-    </figure>
-  );
-}
-
-function ChatBubble({ message, reply, plan, children }: {
-  message: ChatMessage; reply?: MessageReply; plan?: Plan; children?: ReactNode;
+function ChatBubble({ message, reply, children }: {
+  message: ChatMessage; reply?: MessageReply; children?: ReactNode;
 }) {
   const isUser = message.role === "user";
 
@@ -93,17 +61,10 @@ function ChatBubble({ message, reply, plan, children }: {
           )}
         </div>
         {!isUser && message.files?.map((file) => <FileBlock file={file} key={file.path} />)}
-        {!isUser && message.files && message.files.length > 0 && (
-          <div className="download-all">
-            <button type="button" className="copy-button" onClick={() => downloadAll(message, plan)}>
-              Download all (.zip)
-            </button>
-            <span>Every file at its path, plus a README with the setup steps. Unzip it into your repo.</span>
-          </div>
-        )}
         {children}
         {!isUser && message.citations.length > 0 && (
           <div className="citations" aria-label="Sources">
+            <span className="citations-label">Sources: the numbers [1], [2]… in the answer point here</span>
             {message.citations.map((citation) => (
               <a
                 className="citation"
@@ -509,11 +470,10 @@ export default function App() {
               <ChatBubble
                 key={message.id}
                 message={message}
-                plan={plans[message.id]}
                 reply={message.role === "assistant" && index === messages.length - 1 ? latestReply ?? undefined : undefined}
               >
-                {sessionId && message.role === "assistant" && hasTemplate(message) && (
-                  <DeployPanel
+                {sessionId && message.role === "assistant" && (message.files?.length ?? 0) > 0 && (
+                  <ReplyActions
                     sessionId={sessionId}
                     message={message}
                     plan={plans[message.id]}
@@ -521,12 +481,10 @@ export default function App() {
                     request={requests.find((r) => r.message_id === message.id && r.session_id === sessionId)}
                     onChange={upsertRequest}
                     onFeedback={redoPlan}
+                    repos={hasWorkflow(message) || conns?.github ? (conns?.github ? repos : []) : null}
+                    sampleAllowed={hasWorkflow(message)}
+                    onDownload={() => downloadAll(message, plans[message.id])}
                   />
-                )}
-                {sessionId && message.role === "assistant" &&
-                  (hasWorkflow(message) || (conns?.github && (message.files?.length ?? 0) > 0)) && (
-                  <PullRequestPanel sessionId={sessionId} message={message} repos={conns?.github ? repos : []}
-                                    sampleAllowed={hasWorkflow(message)} />
                 )}
               </ChatBubble>
             ))

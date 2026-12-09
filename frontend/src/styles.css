@@ -397,7 +397,6 @@ h1 {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  border-bottom: 1px solid #e3eaec;
   color: #4b5d66;
   font-size: 11px;
 }
@@ -417,16 +416,6 @@ h1 {
   gap: 6px;
 }
 
-.download-all {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 0 0;
-  color: #4b5d66;
-  font-size: 11px;
-}
-
 .file-block pre {
   max-height: 420px;
   margin: 0;
@@ -436,8 +425,147 @@ h1 {
   line-height: 1.5;
 }
 
+/* Generated code: a dark panel with colors, so it reads as code and not as part of the answer. */
+.file-block pre.code-view {
+  background: #0f1d26;
+  color: #d6e2e8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.tok-key { color: #7cc7ff; }
+.tok-str { color: #a5e3a1; }
+.tok-num { color: #f7b977; }
+.tok-fn { color: #d6a4ff; }
+.tok-var { color: #ffd479; }
+.tok-comment { color: #7d919c; font-style: italic; }
+
+.file-block-open figcaption {
+  border-bottom: 1px solid #e3eaec;
+}
+
+.file-toggle {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.file-toggle code {
+  overflow: hidden;
+  color: #1f4b5c;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-chevron {
+  width: 10px;
+  color: var(--teal);
+}
+
+.file-kind {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e3f1ef;
+  color: var(--teal-dark);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.file-lines {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* Under a reply with files: one row of actions, a short line on each, then the deploy card. */
+.reply-actions {
+  margin-top: 10px;
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.action-select {
+  max-width: 170px;
+  padding: 7px 8px;
+  border: 1px solid #dce7e8;
+  border-radius: 9px;
+  background: #fff;
+  color: #47615e;
+  font: inherit;
+  font-size: 11px;
+}
+
+.action-link {
+  color: var(--teal-dark);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+/* Hover or focus a reply action to see what it does. */
+.tip {
+  position: relative;
+  display: inline-flex;
+}
+
+.tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 10;
+  width: max-content;
+  max-width: 260px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #182633;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: normal;
+  box-shadow: 0 6px 18px rgb(24 38 51 / 0.18);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.12s, transform 0.12s;
+}
+
+.tip:hover::after,
+.tip:focus-within::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.citations-label {
+  width: 100%;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
 .citations {
-  margin: 8px 2px 0;
+  margin: 14px 2px 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
