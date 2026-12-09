@@ -2,6 +2,7 @@
 // live log while it deploys, the result with its links, the Tear down button and a countdown to
 // automatic deletion, and the history of the user's deploys.
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { MOVING_STATUSES, deploys, pullRequests } from "./api";
 import type { ChatMessage, DeployRequest, Plan, PullRequest, Repo, RequestStatus, StackEvent } from "./api";
 import { saveRepo, savedRepo } from "./onboarding";
@@ -499,6 +500,15 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
   );
 }
 
+/** A short explanation that appears above its button on hover or keyboard focus. */
+function Tip({ text, className, children }: { text: string; className?: string; children: ReactNode }) {
+  return (
+    <span className={`tip ${className ?? ""}`} data-tip={text}>
+      {children}
+    </span>
+  );
+}
+
 type ActionsProps = {
   sessionId: string;
   message: ChatMessage;
@@ -518,8 +528,8 @@ type ActionsProps = {
 
 /**
  * Everything the user can do with a reply's files, in one row: deploy to their account (first),
- * try it in a sandbox, open a pull request, download. One line under the row says what each
- * does; the deploy's card follows.
+ * try it in a sandbox, open a pull request, download. Hovering a button says what it does; the
+ * deploy's card follows.
  */
 export function ReplyActions({
   sessionId, message: reply, plan, awsAccount, request, onChange, onFeedback, repos, sampleAllowed, onDownload,
@@ -562,35 +572,34 @@ export function ReplyActions({
     }
   }
 
-  const help: [string, string][] = [];
-  if (canStart && awsAccount) {
-    help.push(["Deploy to my AWS account", `shows every change for account ${awsAccount} first; nothing happens until you approve.`]);
-  }
-  if (canStart) {
-    help.push(["Sandbox", runsContainer(reply)
-      ? "a test deploy on ECS in InfraPilot's account, about 2¢ an hour, deleted after 4 hours."
-      : "a free test deploy in InfraPilot's account, deleted after 4 hours."]);
-  }
-  if (repos && !pr) {
-    help.push(["Pull request", own ? `adds these files to ${repo} on a new branch.` : "adds this workflow to the team sample repo."]);
-  }
-  help.push(["Download", "a .zip with every file at its path, plus a README with the setup steps."]);
+  const tips = {
+    account: `Shows every change for account ${awsAccount} first. Nothing happens until you approve.`,
+    sandbox: runsContainer(reply)
+      ? "A test deploy on ECS in InfraPilot's account, about 2¢ an hour. Deleted after 4 hours."
+      : "A free test deploy in InfraPilot's account. Deleted after 4 hours.",
+    pr: own ? `Adds these files to ${repo} on a new branch.` : "Adds this workflow to the team sample repo.",
+    download: "A .zip with every file at its path, plus a README with the setup steps.",
+  };
 
   return (
     <section className="reply-actions" aria-label="What to do with these files">
       <div className="action-row">
         {canStart && awsAccount && (
-          <button className="send-button" type="button" disabled={deploying !== null} onClick={() => void deploy("account")}>
-            {deploying === "account" ? "Checking the plan…" : "Deploy to my AWS account"}
-          </button>
+          <Tip text={tips.account}>
+            <button className="send-button" type="button" disabled={deploying !== null} onClick={() => void deploy("account")}>
+              {deploying === "account" ? "Checking the plan…" : "Deploy to my AWS account"}
+            </button>
+          </Tip>
         )}
         {canStart && (
-          <button className="auth-button" type="button" disabled={deploying !== null} onClick={() => void deploy("sandbox")}>
-            {deploying === "sandbox" ? "Checking the plan…" : request ? "Sandbox again" : "Try in sandbox"}
-          </button>
+          <Tip text={tips.sandbox}>
+            <button className="auth-button" type="button" disabled={deploying !== null} onClick={() => void deploy("sandbox")}>
+              {deploying === "sandbox" ? "Checking the plan…" : request ? "Sandbox again" : "Try in sandbox"}
+            </button>
+          </Tip>
         )}
         {repos && !pr && (
-          <span className="action-group">
+          <Tip text={tips.pr} className="action-group">
             <button className="auth-button" type="button" disabled={opening} onClick={() => void openPr()}>
               {opening ? "Opening…" : repos.length > 0 ? "Open PR in" : "Open a pull request"}
             </button>
@@ -603,20 +612,17 @@ export function ReplyActions({
                 {sampleAllowed && <option value="">team sample repo</option>}
               </select>
             )}
-          </span>
+          </Tip>
         )}
         {pr && (
           <a className="action-link" href={pr.url} target="_blank" rel="noreferrer">
             Pull request #{pr.number} in {pr.repo} ↗
           </a>
         )}
-        <button className="auth-button" type="button" onClick={onDownload}>Download</button>
+        <Tip text={tips.download}>
+          <button className="auth-button" type="button" onClick={onDownload}>Download</button>
+        </Tip>
       </div>
-      <ul className="action-help">
-        {help.map(([label, text]) => (
-          <li key={label}><strong>{label}:</strong> {text}</li>
-        ))}
-      </ul>
       {error && <p className="deploy-inline-error">{error}</p>}
       {request && <RequestCard request={request} plan={plan} onChange={onChange} onFeedback={onFeedback} />}
     </section>

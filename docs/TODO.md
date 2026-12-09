@@ -79,7 +79,7 @@ queues so it scales. One PR per step, each deployed and tested before the next.
 - [ ] Phase 6: stretch goals and the demo
   - [x] Download generated files: a Download button on each file, and "Download all (.zip)" under each reply with files (every file at its path, plus a README with the setup steps). Built in the browser, no backend change
   - [x] Tried on the live site (2026-12-05): a container plan showed Download on all 3 files, and the zip held them at their paths plus a README with the setup steps
-  - [x] Clearer reply actions: one row with Deploy to my AWS account first, then sandbox, pull request and download, with one line on what each does; files start collapsed and show as colored code with their kind (CloudFormation template, workflow…); sources are labeled
+  - [x] Clearer reply actions: one row with Deploy to my AWS account first, then sandbox, pull request and download, hovering a button says what it does; files start collapsed and show as colored code with their kind (CloudFormation template, workflow…); sources are labeled
 
 ## Not doing (decision 006)
 

@@ -522,19 +522,39 @@ h1 {
   font-weight: 600;
 }
 
-.action-help {
-  margin: 8px 0 0;
-  padding: 0;
-  display: grid;
-  gap: 2px;
-  list-style: none;
-  color: var(--muted);
-  font-size: 11px;
+/* Hover or focus a reply action to see what it does. */
+.tip {
+  position: relative;
+  display: inline-flex;
 }
 
-.action-help strong {
-  color: #4b5d66;
-  font-weight: 600;
+.tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 10;
+  width: max-content;
+  max-width: 260px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #182633;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: normal;
+  box-shadow: 0 6px 18px rgb(24 38 51 / 0.18);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.12s, transform 0.12s;
+}
+
+.tip:hover::after,
+.tip:focus-within::after {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .citations-label {
