@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Icon } from "./icons";
+import type { IconName } from "./icons";
 import { connections } from "./api";
 import type { Connections, Repo } from "./api";
 
@@ -39,18 +41,20 @@ export function takeGitHubCallback(): { code: string; state: string } | null {
 }
 
 const IDEAS = [
-  { label: "Add CI", text: (repo: string) => `Add a GitHub Actions CI workflow for github.com/${repo}` },
-  { label: "Containerize it", text: (repo: string) => `Write a Dockerfile for github.com/${repo} and push it to ECR` },
-  { label: "Host it as a website", text: (repo: string) => `Host github.com/${repo} as a static website on S3 and CloudFront` },
-  { label: "Deploy it to Lambda", text: (repo: string) => `Deploy github.com/${repo} to AWS Lambda behind an HTTPS URL` },
+  { label: "Add CI", icon: "githubactions" as IconName, text: (repo: string) => `Add a GitHub Actions CI workflow for github.com/${repo}` },
+  { label: "Containerize it", icon: "docker" as IconName, text: (repo: string) => `Write a Dockerfile for github.com/${repo} and push it to ECR` },
+  { label: "Host it as a website", icon: "site" as IconName, text: (repo: string) => `Host github.com/${repo} as a static website on S3 and CloudFront` },
+  { label: "Deploy it to Lambda", icon: "lambda" as IconName, text: (repo: string) => `Deploy github.com/${repo} to AWS Lambda behind an HTTPS URL` },
 ];
 
-function Step({ n, done, title, children }: { n: number; done: boolean; title: string; children: React.ReactNode }) {
+function Step({ n, done, title, icon, children }: {
+  n: number; done: boolean; title: string; icon: IconName; children: React.ReactNode;
+}) {
   return (
     <li className={`setup-step ${done ? "setup-step-done" : ""}`}>
       <span className="setup-step-number" aria-hidden="true">{done ? "✓" : n}</span>
       <div>
-        <h3>{title}</h3>
+        <h3><Icon name={icon} size={20} />{title}</h3>
         {children}
       </div>
     </li>
@@ -112,7 +116,7 @@ export function Setup({
     <div className="setup">
       {notice && !problem && !error && <p className="setup-notice" role="status">{notice}</p>}
       <ol className="setup-steps">
-        <Step n={1} done={Boolean(github)} title="Connect GitHub">
+        <Step n={1} done={Boolean(github)} title="Connect GitHub" icon="github">
           {github ? (
             <>
               <p>
@@ -139,6 +143,7 @@ export function Setup({
               <div className="setup-actions">
                 <button className="auth-button" type="button" disabled={busy || !conns?.github_app}
                         onClick={() => void connectGitHub()}>
+                  <Icon name="github" size={14} />
                   {busy ? "Opening GitHub…" : "Connect GitHub"}
                 </button>
               </div>
@@ -146,11 +151,11 @@ export function Setup({
           )}
         </Step>
 
-        <Step n={2} done={Boolean(conns?.aws)} title="Connect your AWS account">
+        <Step n={2} done={Boolean(conns?.aws)} title="Connect your AWS account" icon="aws">
           <AwsStep conns={conns} onChange={onChange} />
         </Step>
 
-        <Step n={3} done={false} title="Pick a repo and start">
+        <Step n={3} done={false} title="Pick a repo and start" icon="repo">
           {github && repos.length > 0 ? (
             <>
               <select className="setup-select" value={chosen} aria-label="Repository"
@@ -172,6 +177,7 @@ export function Setup({
                             saveRepo(chosen);
                             onStart(idea.text(chosen));
                           }}>
+                    <Icon name={idea.icon} size={14} />
                     {idea.label}
                   </button>
                 ))}
@@ -278,6 +284,7 @@ function AwsStep({ conns, onChange }: { conns: Connections | null; onChange: (c:
       <ol className="setup-howto">
         <li>
           <button className="auth-button" type="button" onClick={() => void openConsole()}>
+            <Icon name="aws" size={14} />
             Open the AWS console ↗
           </button>{" "}
           (sign in to the account you want to use)

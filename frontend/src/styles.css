@@ -290,7 +290,7 @@ h1 {
 }
 
 .message-content {
-  max-width: min(78%, 650px);
+  max-width: min(78%, 690px);
 }
 
 .message-row-user .message-content {
@@ -1302,4 +1302,75 @@ a.copy-button {
 .deploy-status-review {
   background: #fff6e0;
   color: #9a6700;
+}
+
+/* Icons: brand logos, AWS service tiles and line icons (icons.tsx). */
+.icon {
+  flex-shrink: 0;
+  display: block;
+}
+
+.auth-button,
+.send-button,
+.copy-button,
+.suggestions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.send-button .icon rect {
+  stroke: rgb(255 255 255 / 0.35);
+  stroke-width: 1;
+}
+
+.setup-step h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.service-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 3px;
+  border: 1px solid #e3eaec;
+  border-radius: 999px;
+  background: #fff;
+  color: #4b5d66;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.service-icon {
+  display: inline-flex;
+}
+
+.deploy-card-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.deploy-card-title strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.history-row .history-summary {
+  flex: 1;
+}
+
+.file-toggle .icon {
+  margin-left: -2px;
+}
+
+.action-row {
+  gap: 6px;
+}
+
+.action-row .auth-button,
+.action-row .send-button {
+  padding: 8px 10px;
 }
