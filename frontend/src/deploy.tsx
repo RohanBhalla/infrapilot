@@ -499,84 +499,58 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
   );
 }
 
-type PanelProps = {
+type ActionsProps = {
   sessionId: string;
   message: ChatMessage;
   plan?: Plan;
-  /** The user's connected AWS account, if any: offers "Deploy to my AWS account". */
+  /** The user's connected AWS account, if any: offers "Deploy to my AWS account" first. */
   awsAccount?: string;
+  /** The reply's deploy request, if it has one. */
   request?: DeployRequest;
   onChange: (request: DeployRequest) => void;
   onFeedback: (feedback: string) => void;
+  /** Repos a pull request can go to, or null when this reply can't be opened as one. */
+  repos: Repo[] | null;
+  /** The team sample repo is also offered (workflow-only replies). */
+  sampleAllowed: boolean;
+  onDownload: () => void;
 };
 
-/** Under a reply with a template: "Try it in a sandbox", then that request's card. */
-export function DeployPanel({ sessionId, message: reply, plan, awsAccount, request, onChange, onFeedback }: PanelProps) {
-  const [busy, setBusy] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const done = !request || request.status === "rejected" || request.status === "torn_down";
-
-  async function start(target: "sandbox" | "account" = "sandbox") {
-    setBusy(true);
-    setRefusal(null);
-    try {
-      onChange(await deploys.create(sessionId, reply.id, target));
-    } catch (err) {
-      // 422: the sandbox can't run this plan, and the API says why. 404: the plan has expired.
-      setRefusal(message(err, "Couldn't start a deploy."));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="deploy-panel">
-      {request && <RequestCard request={request} plan={plan} onChange={onChange} onFeedback={onFeedback} />}
-      {done && (
-        <div className="deploy-start">
-          {awsAccount && (
-            <button className="send-button" type="button" disabled={busy} onClick={() => void start("account")}>
-              {busy ? "Checking the plan…" : `Deploy to my AWS account (${awsAccount})`}
-            </button>
-          )}
-          <button className="auth-button" type="button" disabled={busy} onClick={() => void start()}>
-            {busy ? "Checking the plan…" : request ? "Deploy again in a sandbox" : "Try it in a sandbox"}
-          </button>
-          <span className="deploy-muted">
-            {runsContainer(reply)
-              ? "Test deploy on ECS: about 2¢ an hour while it runs, deleted after 4 hours"
-              : "Free test deploy, deleted after 4 hours"}
-          </span>
-        </div>
-      )}
-      {refusal && <p className="deploy-inline-error">{refusal}</p>}
-    </div>
-  );
-}
-
-/** Under a reply with a workflow: "Open a pull request", then a link to it. */
-export function PullRequestPanel({
-  sessionId,
-  message: reply,
-  repos,
-  sampleAllowed,
-}: {
-  sessionId: string;
-  message: ChatMessage;
-  repos: Repo[];
-  sampleAllowed: boolean;
-}) {
-  const [busy, setBusy] = useState(false);
+/**
+ * Everything the user can do with a reply's files, in one row: deploy to their account (first),
+ * try it in a sandbox, open a pull request, download. One line under the row says what each
+ * does; the deploy's card follows.
+ */
+export function ReplyActions({
+  sessionId, message: reply, plan, awsAccount, request, onChange, onFeedback, repos, sampleAllowed, onDownload,
+}: ActionsProps) {
+  const [deploying, setDeploying] = useState<"sandbox" | "account" | null>(null);
+  const [opening, setOpening] = useState(false);
   const [pr, setPr] = useState<PullRequest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const saved = savedRepo();
   const [repo, setRepo] = useState<string>(() =>
-    repos.some((r) => r.full_name === saved) ? saved! : repos[0]?.full_name ?? "",
+    repos?.some((r) => r.full_name === saved) ? saved! : repos?.[0]?.full_name ?? "",
   );
-  const own = repos.length > 0 && repo !== "";
+  const canDeploy = hasTemplate(reply);
+  const canStart = canDeploy && (!request || request.status === "rejected" || request.status === "torn_down");
+  const own = !!repos && repos.length > 0 && repo !== "";
 
-  async function open() {
-    setBusy(true);
+  async function deploy(target: "sandbox" | "account") {
+    setDeploying(target);
+    setError(null);
+    try {
+      onChange(await deploys.create(sessionId, reply.id, target));
+    } catch (err) {
+      // 422: this plan can't go there, and the API says why. 404: the plan has expired.
+      setError(message(err, "Couldn't start a deploy."));
+    } finally {
+      setDeploying(null);
+    }
+  }
+
+  async function openPr() {
+    setOpening(true);
     setError(null);
     try {
       setPr(await pullRequests.open(sessionId, reply.id, own ? repo : undefined));
@@ -584,40 +558,68 @@ export function PullRequestPanel({
     } catch (err) {
       setError(message(err, "Couldn't open the pull request."));
     } finally {
-      setBusy(false);
+      setOpening(false);
     }
   }
 
+  const help: [string, string][] = [];
+  if (canStart && awsAccount) {
+    help.push(["Deploy to my AWS account", `shows every change for account ${awsAccount} first; nothing happens until you approve.`]);
+  }
+  if (canStart) {
+    help.push(["Sandbox", runsContainer(reply)
+      ? "a test deploy on ECS in InfraPilot's account, about 2¢ an hour, deleted after 4 hours."
+      : "a free test deploy in InfraPilot's account, deleted after 4 hours."]);
+  }
+  if (repos && !pr) {
+    help.push(["Pull request", own ? `adds these files to ${repo} on a new branch.` : "adds this workflow to the team sample repo."]);
+  }
+  help.push(["Download", "a .zip with every file at its path, plus a README with the setup steps."]);
+
   return (
-    <div className="deploy-panel">
-      {pr ? (
-        <p className="deploy-start">
-          <a href={pr.url} target="_blank" rel="noreferrer">
-            Pull request #{pr.number} in {pr.repo}
-          </a>
-          <span className="deploy-muted">{pr.existing ? "Already open for this reply" : "Opened just now"}</span>
-        </p>
-      ) : (
-        <div className="deploy-start">
-          {repos.length > 0 && (
-            <select className="setup-select" value={repo} aria-label="Repository for the pull request"
-                    onChange={(e) => setRepo(e.target.value)}>
-              {repos.map((r) => (
-                <option key={r.full_name} value={r.full_name}>{r.full_name}</option>
-              ))}
-              {sampleAllowed && <option value="">Team sample repo</option>}
-            </select>
-          )}
-          <button className="auth-button" type="button" disabled={busy} onClick={() => void open()}>
-            {busy ? "Opening the pull request…" : "Open a pull request"}
+    <section className="reply-actions" aria-label="What to do with these files">
+      <div className="action-row">
+        {canStart && awsAccount && (
+          <button className="send-button" type="button" disabled={deploying !== null} onClick={() => void deploy("account")}>
+            {deploying === "account" ? "Checking the plan…" : "Deploy to my AWS account"}
           </button>
-          <span className="deploy-muted">
-            {own ? `Adds these files to ${repo} on a new branch` : "Adds this workflow to the team sample repo"}
+        )}
+        {canStart && (
+          <button className="auth-button" type="button" disabled={deploying !== null} onClick={() => void deploy("sandbox")}>
+            {deploying === "sandbox" ? "Checking the plan…" : request ? "Sandbox again" : "Try in sandbox"}
+          </button>
+        )}
+        {repos && !pr && (
+          <span className="action-group">
+            <button className="auth-button" type="button" disabled={opening} onClick={() => void openPr()}>
+              {opening ? "Opening…" : repos.length > 0 ? "Open PR in" : "Open a pull request"}
+            </button>
+            {repos.length > 0 && (
+              <select className="action-select" value={repo} aria-label="Repository for the pull request"
+                      onChange={(e) => setRepo(e.target.value)}>
+                {repos.map((r) => (
+                  <option key={r.full_name} value={r.full_name}>{r.full_name.split("/").pop()}</option>
+                ))}
+                {sampleAllowed && <option value="">team sample repo</option>}
+              </select>
+            )}
           </span>
-        </div>
-      )}
+        )}
+        {pr && (
+          <a className="action-link" href={pr.url} target="_blank" rel="noreferrer">
+            Pull request #{pr.number} in {pr.repo} ↗
+          </a>
+        )}
+        <button className="auth-button" type="button" onClick={onDownload}>Download</button>
+      </div>
+      <ul className="action-help">
+        {help.map(([label, text]) => (
+          <li key={label}><strong>{label}:</strong> {text}</li>
+        ))}
+      </ul>
       {error && <p className="deploy-inline-error">{error}</p>}
-    </div>
+      {request && <RequestCard request={request} plan={plan} onChange={onChange} onFeedback={onFeedback} />}
+    </section>
   );
 }
 
