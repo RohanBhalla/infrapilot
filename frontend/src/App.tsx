@@ -17,13 +17,15 @@ import { Setup, setupSkipped, takeGitHubCallback } from "./onboarding";
 import { History, ReplyActions, hasWorkflow } from "./deploy";
 import { downloadAll } from "./download";
 import { FileBlock } from "./files";
+import { INTENT_NAME, Icon, intentIcon } from "./icons";
 
 const SESSION_KEY = "infrapilot.sessionId";
 
-function ChatBubble({ message, reply, children }: {
-  message: ChatMessage; reply?: MessageReply; children?: ReactNode;
+function ChatBubble({ message, reply, intent, children }: {
+  message: ChatMessage; reply?: MessageReply; intent?: string; children?: ReactNode;
 }) {
   const isUser = message.role === "user";
+  const service = isUser ? null : intentIcon(intent ?? reply?.intent);
 
   return (
     <article className={`message-row ${isUser ? "message-row-user" : ""}`}>
@@ -33,6 +35,12 @@ function ChatBubble({ message, reply, children }: {
       <div className="message-content">
         <div className="message-meta">
           <strong>{isUser ? "You" : "InfraPilot"}</strong>
+          {service && (
+            <span className="service-chip">
+              <Icon name={service} size={14} />
+              {INTENT_NAME[intent ?? reply?.intent ?? ""]}
+            </span>
+          )}
           {!isUser && reply && <span className="response-type">{reply.type.replace("_", " ")}</span>}
         </div>
         <div className="bubble">
@@ -458,9 +466,11 @@ export default function App() {
               </p>
               <div className="suggestions" aria-label="Example questions">
                 <button type="button" onClick={() => setDraft("How do I cache npm dependencies in GitHub Actions?")}>
+                  <Icon name="githubactions" size={14} />
                   How do I cache npm in GitHub Actions?
                 </button>
                 <button type="button" onClick={() => setDraft("Help me create a Dockerfile for my Node app")}>
+                  <Icon name="docker" size={14} />
                   Help me create a Dockerfile
                 </button>
               </div>
@@ -470,6 +480,7 @@ export default function App() {
               <ChatBubble
                 key={message.id}
                 message={message}
+                intent={plans[message.id]?.intent}
                 reply={message.role === "assistant" && index === messages.length - 1 ? latestReply ?? undefined : undefined}
               >
                 {sessionId && message.role === "assistant" && (message.files?.length ?? 0) > 0 && (

@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MOVING_STATUSES, deploys, pullRequests } from "./api";
 import type { ChatMessage, DeployRequest, Plan, PullRequest, Repo, RequestStatus, StackEvent } from "./api";
 import { saveRepo, savedRepo } from "./onboarding";
+import { INTENT_NAME, Icon, intentIcon } from "./icons";
 
 const POLL_MS = 2000;
 
@@ -325,8 +326,12 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
   return (
     <section className={`deploy-card deploy-card-${status}`} aria-label={account ? "Deploy to your AWS account" : "Sandbox deploy"}>
       <header className="deploy-card-head">
-        <div>
-          <strong>{account ? `Your AWS account ${request.account_id ?? ""}` : "Sandbox deploy"}</strong>
+        <ServiceIcon intent={request.intent} />
+        <div className="deploy-card-title">
+          <strong>
+            <Icon name={account ? "aws" : "sandbox"} size={14} />
+            {account ? `Your AWS account ${request.account_id ?? ""}` : "Sandbox deploy"}
+          </strong>
           <code className="deploy-stack">{request.stack_name}</code>
         </div>
         <StatusBadge status={status} />
@@ -500,6 +505,17 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
   );
 }
 
+/** The service a deploy is about, as a tile, with its name for screen readers and on hover. */
+function ServiceIcon({ intent }: { intent: string }) {
+  const name = intentIcon(intent);
+  if (!name) return null;
+  return (
+    <span className="service-icon" title={INTENT_NAME[intent]}>
+      <Icon name={name} size={26} />
+    </span>
+  );
+}
+
 /** A short explanation that appears above its button on hover or keyboard focus. */
 function Tip({ text, className, children }: { text: string; className?: string; children: ReactNode }) {
   return (
@@ -587,6 +603,7 @@ export function ReplyActions({
         {canStart && awsAccount && (
           <Tip text={tips.account}>
             <button className="send-button" type="button" disabled={deploying !== null} onClick={() => void deploy("account")}>
+              <Icon name="aws" size={16} />
               {deploying === "account" ? "Checking the plan…" : "Deploy to my AWS account"}
             </button>
           </Tip>
@@ -594,13 +611,15 @@ export function ReplyActions({
         {canStart && (
           <Tip text={tips.sandbox}>
             <button className="auth-button" type="button" disabled={deploying !== null} onClick={() => void deploy("sandbox")}>
-              {deploying === "sandbox" ? "Checking the plan…" : request ? "Sandbox again" : "Try in sandbox"}
+              <Icon name="sandbox" size={14} />
+              {deploying === "sandbox" ? "Checking the plan…" : request ? "Sandbox again" : "Sandbox"}
             </button>
           </Tip>
         )}
         {repos && !pr && (
           <Tip text={tips.pr} className="action-group">
             <button className="auth-button" type="button" disabled={opening} onClick={() => void openPr()}>
+              <Icon name="github" size={14} />
               {opening ? "Opening…" : repos.length > 0 ? "Open PR in" : "Open a pull request"}
             </button>
             {repos.length > 0 && (
@@ -620,7 +639,10 @@ export function ReplyActions({
           </a>
         )}
         <Tip text={tips.download}>
-          <button className="auth-button" type="button" onClick={onDownload}>Download</button>
+          <button className="auth-button" type="button" onClick={onDownload}>
+            <Icon name="download" size={14} />
+            Download
+          </button>
         </Tip>
       </div>
       {error && <p className="deploy-inline-error">{error}</p>}
@@ -662,6 +684,7 @@ export function History({
             aria-expanded={open === r.id}
             onClick={() => setOpen(open === r.id ? null : r.id)}
           >
+            <ServiceIcon intent={r.intent} />
             <span className="history-summary">
               <strong>{r.summary || r.intent.replace(/_/g, " ")}</strong>
               <span className="deploy-muted">

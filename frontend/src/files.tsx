@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import type { GeneratedFile } from "./api";
 import { downloadFile } from "./download";
+import { Icon, fileIcon } from "./icons";
 
 /** What the file is, in words: the label next to its path. */
 export function fileKind(path: string, content: string): string {
@@ -107,6 +108,7 @@ export function FileBlock({ file }: { file: GeneratedFile }) {
       <figcaption>
         <button type="button" className="file-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className="file-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+          <Icon name={fileIcon(file.path, file.content)} size={15} />
           <code>{file.path}</code>
           <span className="file-kind">{fileKind(file.path, file.content)}</span>
           <span className="file-lines">{lines} lines</span>
