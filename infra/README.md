@@ -85,6 +85,30 @@ run it, delete the stack) is the ops Lambda assuming that user's `InfraPilotAcce
 `customer_access.py`; users update their stack with the same template URL (Update → Replace
 current template).
 
+### Emails to users about their requests (optional)
+
+Users get an email when their deploy request is **deployed** (with its outputs), **fails** (with
+the reason), has a **change preview ready** (own-account deploys), is **deleted**, or when their
+sandbox **ends within the hour** (`api/infrapilot_api/notifier.py`). The requests table's stream
+feeds a small notifier Lambda, so nothing in the deploy flow changes or waits; the hourly janitor
+marks sandboxes ending soon, once, and that mark goes through the same stream. Emails go to the
+address the user signed up with (Cognito); Slack users have none and get nothing.
+
+It's off until you deploy with a sender address:
+
+1. Deploy: `npx aws-cdk@2 deploy InfraPilotChat --exclusively -c notifyFrom=<sender address>`
+   (with the usual `-c alertEmail=…`). This turns on the table's stream, adds the notifier and
+   registers the sender with Amazon SES.
+2. SES emails the sender a link: click it to verify the address.
+3. New accounts start in the **SES sandbox**, which only sends to verified addresses. For a demo,
+   verify each teammate's address (SES console → Identities → Create identity → Email address).
+   To email any user, request production access (SES console → Account dashboard → Request
+   production access).
+4. Try it: deploy a sandbox and look for the "is live" email, then delete it for "was deleted".
+
+Cost: about $0 (SES is $0.10 per 1,000 emails); the notifier's error alarm is the 11th alarm
+(about $0.10 a month past CloudWatch's free 10).
+
 Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
 deploys with:
 
