@@ -32,6 +32,7 @@ from aws_cdk import (
     aws_logs as logs,
     aws_s3 as s3,
     aws_s3_deployment as s3deploy,
+    aws_ses as ses,
     aws_sqs as sqs,
 )
 from constructs import Construct
@@ -158,11 +159,15 @@ class ChatStack(Stack):
 
         # Deploy requests and their sandboxes, the audit history (C14; api/infrapilot_api/deploy_requests.py):
         # key `id`, plus a by_user index for each user's history. No TTL: history is kept.
+        # Emails to users about their requests (api notifier.py), on with `-c notifyFrom=<sender>`:
+        # the table's stream feeds the notifier.
+        notify_from = self.node.try_get_context("notifyFrom")
         requests = dynamodb.Table(
             self, "Requests",
             partition_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING),
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
             removal_policy=RemovalPolicy.DESTROY,
+            stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES if notify_from else None,
         )
         requests.add_global_secondary_index(
             index_name="by_user",
@@ -371,7 +376,37 @@ class ChatStack(Stack):
 
         # Alarms, email alerts, a monthly budget and a dashboard (monitoring.py). The chat alarms
         # watch both the API function and the background worker.
-        Monitoring(self, "Monitoring", chat_fn=chat_fn, worker=worker, dead_letters=dead_letters,
+        # Emails to users when their request is deployed, fails, is ready to review, is deleted or
+        # ends within the hour (api notifier.py; TA feedback: tell users, not just the team). The
+        # notifier reads the requests table's stream, so nothing in the deploy flow changes or waits.
+        notifier = None
+        if notify_from:
+            ses.EmailIdentity(self, "NotifySender", identity=ses.Identity.email(notify_from))
+            notifier = lambda_.Function(
+                self, "NotifierFunction",
+                description="InfraPilot notifier: emails users when their deploy request changes.",
+                runtime=lambda_.Runtime.PYTHON_3_12,
+                architecture=lambda_.Architecture.ARM_64,
+                handler="infrapilot_api.notifier.handler",
+                code=code,
+                memory_size=256,
+                timeout=Duration.seconds(30),
+                environment={"USER_POOL_ID": users.user_pool_id, "NOTIFY_FROM": notify_from,
+                             "INFRAPILOT_SITE_URL": site_url, "POWERTOOLS_SERVICE_NAME": "infrapilot-notifier"},
+                log_group=logs.LogGroup(self, "NotifierLogs", retention=logs.RetentionDays.TWO_WEEKS,
+                                        removal_policy=RemovalPolicy.DESTROY),
+            )
+            # One change at a time, so a failed email retries only that change (twice), never the others.
+            notifier.add_event_source(event_sources.DynamoEventSource(
+                requests, starting_position=lambda_.StartingPosition.LATEST, batch_size=1, retry_attempts=2,
+                filters=[lambda_.FilterCriteria.filter({"eventName": lambda_.FilterRule.is_equal("MODIFY")})]))
+            users.grant(notifier, "cognito-idp:ListUsers")  # the request owner's email
+            # The sender, and (while SES is in its sandbox) the verified recipients in this account.
+            notifier.add_to_role_policy(iam.PolicyStatement(
+                actions=["ses:SendEmail"],
+                resources=[self.format_arn(service="ses", resource="identity", resource_name="*")]))
+
+        Monitoring(self, "Monitoring", chat_fn=chat_fn, worker=worker, dead_letters=dead_letters, notifier=notifier,
                    validator=validator, ops=workflow.ops,
                    janitor=workflow.janitor, deploy=workflow.deploy, teardown=workflow.teardown, api=api)
 
