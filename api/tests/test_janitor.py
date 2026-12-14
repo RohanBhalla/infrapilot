@@ -137,3 +137,14 @@ def test_locks_left_behind_are_released(jan):
     assert sorted(janitor.sweep(NOW)["unlocked"]) == sorted([finished.id, vanished.id])
     assert store.get(vanished.id).status == "torn_down"
     assert [rid for _, rid in store.locks()] == [waiting.id]
+
+
+def test_a_sandbox_ending_within_the_hour_is_warned_once(jan):
+    """The janitor marks it; the table's stream then lets the notifier email the user (notifier.py)."""
+    h, store, sfn = jan
+    soon, later, failed = live(store, hours_left=0.5), live(store, hours_left=3), live(store, "failed", hours_left=0.5)
+    h._clients["cloudformation"] = FakeCfn(summaries=[summary(r.stack_name) for r in (soon, later, failed)])
+    assert janitor.sweep(NOW)["warned"] == [soon.id]  # only deployed ones: a failed sandbox has its own email
+    assert store.get(soon.id).expiry_warned_at is not None and store.get(later.id).expiry_warned_at is None
+    assert janitor.sweep(NOW)["warned"] == []  # the next hour doesn't warn again
+    assert store.get(soon.id).status == "deployed" and sfn.started == []  # warning only, nothing torn down

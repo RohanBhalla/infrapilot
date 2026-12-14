@@ -24,6 +24,8 @@ queues so it scales. One PR per step, each deployed and tested before the next.
 - [x] Repos with the app in a subfolder (e.g. `project/`): the reader looks one folder down when the top has no app, and the CI and site workflows run there (checked on obeano-landing: React in `project/`, built to `project/dist`)
 - [x] 6. Docs: [decision 007](decisions/007-connections.md) (connecting GitHub and AWS), the [demo script](demo.md), the architecture section in the development plan, and the README
   - [ ] End to end with a second person's GitHub and AWS accounts (a teammate signs up, connects both, deploys a site)
+- [x] 7. Emails to users about their requests (TA feedback: tell users when things happen): deployed (with outputs), failed (with the reason), change preview ready, deleted, and "ends within the hour" (the janitor marks it once). The requests table's stream feeds a notifier Lambda that emails through SES; off until deployed with `-c notifyFrom=<sender>`
+  - [ ] Deploy with a verified sender, verify the team's addresses (SES sandbox), and try a sandbox: live, ending soon, deleted
 
 ## Earlier: users' own sites ([decision 006](decisions/006-user-code.md))
 

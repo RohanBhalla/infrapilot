@@ -8,6 +8,8 @@ Sandboxes live 4 hours (`teardown_at`). For every `ip-sbx-*` stack that still ex
   start the teardown again
 - no request owns it (or the request says it's done), and it's older than 4 hours: delete it
   directly, since there's no request to record the outcome on
+- its request is deployed and ends within the hour: mark it `expiry_warned_at`, once. That change
+  reaches the notifier through the table's stream, which emails the user (notifier.py)
 
 Then every user's one-sandbox lock is checked, so no one stays blocked: a lock whose request is
 no longer active, or whose stack is gone an hour after its time, is released.
@@ -37,6 +39,7 @@ logger = Logger(service="infrapilot-janitor")
 
 LIFETIME = timedelta(hours=SANDBOX_HOURS)
 GRACE = timedelta(hours=1)  # how long a workflow may run
+WARN = timedelta(hours=1)  # the janitor runs hourly, so a sandbox is warned 0-60 minutes before it ends
 
 
 def _stacks() -> list[dict]:
@@ -77,7 +80,8 @@ def _delete(stack: dict) -> None:
 def sweep(now: datetime | None = None) -> dict:
     now = now or utcnow()
     store = ops._service().requests
-    done: dict[str, list[str]] = {"expired": [], "retried": [], "orphans": [], "unlocked": [], "failed": []}
+    done: dict[str, list[str]] = {"expired": [], "retried": [], "orphans": [], "unlocked": [], "failed": [],
+                                  "warned": []}
 
     live = set()
     for stack in _stacks():
@@ -90,6 +94,10 @@ def sweep(now: datetime | None = None) -> dict:
                 if _deadline(req) <= now:
                     _teardown(req)
                     done["expired"].append(req.id)
+                elif req.status == "deployed" and not req.expiry_warned_at and _deadline(req) - now <= WARN:
+                    # Only while still deployed, so a teardown at the same moment doesn't also warn.
+                    store.transition(req.id, {"deployed"}, expiry_warned_at=now)
+                    done["warned"].append(req.id)
             elif req and req.status == "tearing_down":
                 if req.updated_at <= now - GRACE:
                     _teardown(req)

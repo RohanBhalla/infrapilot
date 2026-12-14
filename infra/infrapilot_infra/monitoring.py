@@ -22,7 +22,7 @@ BUDGET_ALERTS = [("ACTUAL", 50), ("ACTUAL", 80), ("ACTUAL", 100), ("FORECASTED",
 
 class Monitoring(Construct):
     def __init__(self, scope: Construct, construct_id: str, *, chat_fn, validator, ops, janitor,
-                 deploy, teardown, api, worker=None, dead_letters=None) -> None:
+                 deploy, teardown, api, worker=None, dead_letters=None, notifier=None) -> None:
         super().__init__(scope, construct_id)
         stack = Stack.of(self)
         email = stack.node.try_get_context("alertEmail")
@@ -64,6 +64,9 @@ class Monitoring(Construct):
         # The janitor runs hourly and fails its run when any clean-up failed (api janitor.py).
         alarm("JanitorErrors", janitor.metric_errors(period=Duration.hours(1)), 1,
               "the janitor couldn't clean up a sandbox, so one may still be running and costing money")
+        if notifier is not None:  # only when user emails are on (-c notifyFrom); the 11th alarm, ~$0.10/month
+            alarm("NotifierErrors", notifier.metric_errors(period=FIVE_MIN), 3,
+                  "user emails failed 3+ times in 5 minutes (SES sender or recipient not verified?)")
         alarm("DeployFailed", deploy.metric_failed(period=FIVE_MIN), 1, "a sandbox deploy workflow failed")
         alarm("TeardownFailed", teardown.metric_failed(period=FIVE_MIN), 1,
               "a sandbox teardown failed, so a sandbox may still be running and costing money")

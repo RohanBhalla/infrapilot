@@ -62,6 +62,8 @@ class DeployRequest(BaseModel):
     updated_at: datetime = Field(default_factory=utcnow)
     deploy_started_at: datetime | None = None
     teardown_at: datetime | None = Field(None, description="When the sandbox is deleted automatically")
+    expiry_warned_at: datetime | None = Field(None, description="When the janitor marked the sandbox as ending "
+                                                               "within the hour (the user is emailed once)")
     outputs: dict[str, str] = Field(default_factory=dict, description="Stack outputs (site URL, function URL)")
     error: str | None = None
     feedback: str | None = Field(None, description="Why the plan was rejected")
