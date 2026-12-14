@@ -14,6 +14,8 @@ GITHUB_APP_SECRET_PARAM (SSM SecureString names) turn on the InfraPilot GitHub A
 GitHub, reading users' private repos and opening pull requests in their own repos.
 ACCESS_TEMPLATE_URL (the public S3 URL of the customer access template) turns on connecting AWS.
 INFRAPILOT_CHAT_QUEUE (SQS URL) enables queued messages and the authenticated job status route.
+SLACK_SIGNING_SECRET_PARAM and SLACK_BOT_TOKEN_PARAM (SSM SecureString names) turn on
+POST /slack/events, "@infrapilot" in Slack (slack.py); INFRAPILOT_SITE_URL is linked from its replies.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from .message_jobs import MessageJobs
 from .rate_limit import RateLimited, RateLimiter
 from .schemas import MessageIn
 from .service import ChatError, ChatService, Unauthorized, Unavailable, build_answers, build_assistant
+from .slack import SlackClient, SlackEvents
 
 logger = Logger(service="infrapilot-chat")
 copy_config_to_registered_loggers(source_logger=logger)  # JSON logs from rag/assistant too
@@ -140,6 +143,22 @@ def _invalid(exc: ValidationError) -> Response:
 @app.get("/health")
 def health():
     return _json(200, {"status": "ok"})
+
+
+# Slack (slack.py): "@infrapilot ..." in a channel. No Cognito here: Slack signs every request instead.
+slack_events = SlackEvents(
+    chat.store.table, chat.store, jobs, limits,
+    SlackClient(lambda: parameters.get_parameter(os.environ["SLACK_BOT_TOKEN_PARAM"], decrypt=True)),
+    lambda: parameters.get_parameter(os.environ["SLACK_SIGNING_SECRET_PARAM"], decrypt=True),
+) if os.environ.get("SLACK_SIGNING_SECRET_PARAM") and os.environ.get("SLACK_BOT_TOKEN_PARAM") and jobs else None
+
+
+@app.post("/slack/events")
+def slack_event():
+    if slack_events is None:
+        raise Unavailable("the Slack app isn't set up")
+    status, body = slack_events.handle(app.current_event.headers or {}, app.current_event.decoded_body or "")
+    return _json(status, body)
 
 
 @app.post("/sessions")
