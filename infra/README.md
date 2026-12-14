@@ -85,6 +85,38 @@ run it, delete the stack) is the ops Lambda assuming that user's `InfraPilotAcce
 `customer_access.py`; users update their stack with the same template URL (Update → Replace
 current template).
 
+### Slack (optional): "@infrapilot" in a channel
+
+People can ask InfraPilot in Slack: `@infrapilot how do I cache npm in GitHub Actions?` gets an
+answer with its sources, or generated files, in the message's thread, and replies in the thread
+continue the conversation (`api/infrapilot_api/slack.py`). It's off until you deploy with
+`-c slack=true`, after these steps:
+
+1. Create the app: [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From a
+   manifest** → pick the workspace → paste `infra/slack-app-manifest.yaml` with `<api-url>`
+   replaced by the `ApiUrl` output of `InfraPilotChat`. Slack checks that URL only after the deploy
+   in step 3, so leave the Event Subscriptions warning for now.
+2. Install it to the workspace (**Install App**), then put its two secrets in SSM: the **Signing
+   Secret** (Basic Information) and the **Bot User OAuth Token** (`xoxb-…`, OAuth & Permissions):
+
+   ```bash
+   read -s "S?Signing secret: " && aws ssm put-parameter --region us-east-1 \
+     --name /infrapilot/slack-signing-secret --type SecureString --value "$S" && unset S
+   read -s "T?Bot token: " && aws ssm put-parameter --region us-east-1 \
+     --name /infrapilot/slack-bot-token --type SecureString --value "$T" && unset T
+   ```
+3. Deploy the chat stack with Slack on: `npx aws-cdk@2 deploy InfraPilotChat --exclusively -c slack=true`
+   (with the usual `-c alertEmail=…`). Then, under **Event Subscriptions**, click **Retry** next to
+   the request URL until it says *Verified*.
+4. In a channel: `/invite @infrapilot`, then mention it.
+
+How it stays safe: the route has no Cognito authorizer (Slack can't send one), so the Lambda checks
+Slack's signature on every request and refuses anything unsigned or more than 5 minutes old. Each
+Slack user is their own InfraPilot user (`slack-<team>-<user>`) with the same per-user rate limits
+as the web app; mentions go through the same chat queue and worker. Slack's repeat deliveries are
+answered once. Slack only gets answers and files: deploying, pull requests and downloads stay in
+the web app, which replies link to.
+
 Bootstrap the account once. This creates a small S3 bucket and the IAM roles CDK
 deploys with:
 

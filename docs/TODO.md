@@ -77,6 +77,8 @@ queues so it scales. One PR per step, each deployed and tested before the next.
   - [x] Tried #38 on AWS (2026-12-07): question 16 s and container plan 17 s through the worker, a second message while one runs gets 409, another user's job 404, the live site shows the pending message and the reply, no worker errors, all 9 alarms OK. The model was never unsure enough to ask "did you mean…?", so that path is covered by unit tests only
 
 - [ ] Phase 6: stretch goals and the demo
+  - [x] Slack `@infrapilot`: a signed `POST /slack/events` route queues each mention on the chat queue (same per-user limits), and the worker replies in the thread with the answer, its sources and any generated files; one thread is one conversation. Off until deployed with `-c slack=true` (setup in `infra/README.md`)
+  - [ ] Create the Slack app in the team workspace, put its two secrets in SSM, deploy with `-c slack=true`, and try a question and a workflow in a channel
   - [x] Download generated files: a Download button on each file, and "Download all (.zip)" under each reply with files (every file at its path, plus a README with the setup steps). Built in the browser, no backend change
   - [x] Tried on the live site (2026-12-05): a container plan showed Download on all 3 files, and the zip held them at their paths plus a README with the setup steps
   - [x] Clearer reply actions: one row with Deploy to my AWS account first, then sandbox, pull request and download, hovering a button says what it does; files start collapsed and show as colored code with their kind (CloudFormation template, workflow…); sources are labeled

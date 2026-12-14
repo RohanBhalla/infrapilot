@@ -8,6 +8,7 @@ polls the authenticated job route. The queue absorbs bursts: at most a few worke
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -29,11 +30,12 @@ class MessageBusy(ChatError):
 
 
 class MessageJobs:
-    def __init__(self, chat, bucket: str, queue_url: str = "", s3=None, sqs=None):
+    def __init__(self, chat, bucket: str, queue_url: str = "", s3=None, sqs=None, slack=None):
         self.chat, self.table = chat, chat.store.table
         self.bucket, self.queue_url = bucket, queue_url
         self.s3 = s3 or boto3.client("s3")
         self.sqs = sqs
+        self.slack = slack  # SlackReplies: posts a Slack job's reply in its thread (slack.py)
 
     @staticmethod
     def _key(user, session_id, job_id):
@@ -58,7 +60,8 @@ class MessageJobs:
             if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
                 raise
 
-    def submit(self, user: str, session_id: str, body: MessageIn) -> dict:
+    def submit(self, user: str, session_id: str, body: MessageIn, reply_to: dict | None = None) -> dict:
+        """Queue a message. `reply_to` ({"channel", "thread_ts"}) also posts the reply in that Slack thread."""
         # Read only session metadata; recent(..., 0) does not load message history.
         if self.chat.store.recent(user, session_id, 0) is None:
             raise NotFound("session not found")
@@ -78,9 +81,11 @@ class MessageJobs:
             self.table.put_item(Item={**self._key(user, session_id, job_id), "status": "pending",
                                       "deadline": deadline, "expires_at": now + 30 * 86400})
             client = self.sqs or boto3.client("sqs")
-            client.send_message(QueueUrl=self.queue_url, MessageBody=json.dumps({
-                "user": user, "session_id": session_id, "job_id": job_id,
-                "body": body.model_dump(mode="json")}))
+            message = {"user": user, "session_id": session_id, "job_id": job_id,
+                       "body": body.model_dump(mode="json")}
+            if reply_to:
+                message["slack"] = reply_to
+            client.send_message(QueueUrl=self.queue_url, MessageBody=json.dumps(message))
         except Exception as exc:
             # A send response can be lost after SQS accepts it. Do not unlock a
             # job that the worker has already claimed, or process a queued failure later.
@@ -131,14 +136,21 @@ class MessageJobs:
             if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
                 return
             raise
-        status = "failed"
+        status, slack = "failed", event.get("slack")
         try:
             reply = self.chat.post_message(user, session_id, MessageIn.model_validate(event["body"]))
             self.s3.put_object(Bucket=self.bucket, Key=self._result_key(user, session_id, job_id),
                                Body=reply.model_dump_json().encode(), ContentType="application/json")
             status = "complete"
+            if slack and self.slack:
+                self.slack.done(slack, reply)  # a failed post fails the job; the reply is saved either way
         except Exception:
             log.exception("background chat failed", extra={"job_id": job_id})
+            if slack and self.slack and status != "complete":
+                try:
+                    self.slack.failed(slack)  # tell the thread, so the user isn't left waiting
+                except Exception:
+                    log.exception("could not tell Slack the job failed")
             # Fail the invocation too (after `finally` records it), so the ChatErrors alarm sees it.
             # Async retries are off, so the message isn't processed twice.
             raise
@@ -151,6 +163,21 @@ class MessageJobs:
                 self._release(user, session_id, job_id)
 
 
+@functools.lru_cache(maxsize=1)  # one per Lambda instance: the token is read from SSM once
+def _slack_replies():
+    """SlackReplies when the Slack app is set up (SLACK_BOT_TOKEN_PARAM), else None."""
+    import os
+
+    if not os.environ.get("SLACK_BOT_TOKEN_PARAM"):
+        return None
+    from aws_lambda_powertools.utilities import parameters
+
+    from .slack import SlackClient, SlackReplies
+
+    token = SlackClient(lambda: parameters.get_parameter(os.environ["SLACK_BOT_TOKEN_PARAM"], decrypt=True))
+    return SlackReplies(token, os.environ.get("INFRAPILOT_SITE_URL", ""))
+
+
 def handler(event, context):
     """SQS event (batch size 1). A failure raises, so the message comes back after the visibility
     timeout; `process` then sees the job is no longer pending and drops it."""
@@ -158,6 +185,6 @@ def handler(event, context):
     import os
     from .lambda_handler import chat
 
-    jobs = MessageJobs(chat, os.environ["ARTIFACTS_BUCKET"])
+    jobs = MessageJobs(chat, os.environ["ARTIFACTS_BUCKET"], slack=_slack_replies())
     for record in event.get("Records", []):
         jobs.process(json.loads(record["body"]))

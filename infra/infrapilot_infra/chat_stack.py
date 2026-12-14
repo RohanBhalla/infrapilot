@@ -55,6 +55,10 @@ GITHUB_APP = {"GITHUB_APP_ID": "6105837", "GITHUB_APP_CLIENT_ID": "Iv23liYWYyMvn
               "GITHUB_APP_SLUG": "infrapilot-nyu"}
 GITHUB_APP_KEY_PARAM = "/infrapilot/github-app-key"
 GITHUB_APP_SECRET_PARAM = "/infrapilot/github-app-client-secret"
+# Slack "@infrapilot" (api slack.py), on with `-c slack=true` once the Slack app exists. The signing
+# secret and the bot token are SecureStrings, created by hand (see infra/README.md).
+SLACK_SIGNING_SECRET_PARAM = "/infrapilot/slack-signing-secret"
+SLACK_BOT_TOKEN_PARAM = "/infrapilot/slack-bot-token"
 
 
 class ChatStack(Stack):
@@ -368,6 +372,21 @@ class ChatStack(Stack):
                              ("/connections/aws", apigw.HttpMethod.POST),
                              ("/connections/{kind}", apigw.HttpMethod.DELETE)]:
             api.add_routes(path=path, methods=[method], integration=integration, authorizer=cognito_auth)
+
+        # Slack (api slack.py): "@infrapilot" in a channel. Slack can't send a Cognito token, so this
+        # route has no authorizer; the Lambda checks Slack's signature (signing secret) on every call.
+        # The API function reads both secrets; the worker only needs the bot token to post replies.
+        if self.node.try_get_context("slack") in (True, "true"):
+            for fn, names in ((chat_fn, (SLACK_SIGNING_SECRET_PARAM, SLACK_BOT_TOKEN_PARAM)),
+                              (worker, (SLACK_BOT_TOKEN_PARAM,))):
+                fn.add_environment("SLACK_SIGNING_SECRET_PARAM", SLACK_SIGNING_SECRET_PARAM)
+                fn.add_environment("SLACK_BOT_TOKEN_PARAM", SLACK_BOT_TOKEN_PARAM)
+                fn.add_environment("INFRAPILOT_SITE_URL", site_url)
+                fn.add_to_role_policy(iam.PolicyStatement(
+                    actions=["ssm:GetParameter"],
+                    resources=[self.format_arn(service="ssm", resource="parameter", resource_name=n.lstrip("/"))
+                               for n in names]))
+            api.add_routes(path="/slack/events", methods=[apigw.HttpMethod.POST], integration=integration)
 
         # Alarms, email alerts, a monthly budget and a dashboard (monitoring.py). The chat alarms
         # watch both the API function and the background worker.
