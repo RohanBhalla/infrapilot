@@ -1374,3 +1374,55 @@ a.copy-button {
 .action-row .send-button {
   padding: 8px 10px;
 }
+
+/* Our own sign-up form (signup.tsx): only an email and a password. */
+.signup-form {
+  margin-top: 18px;
+  display: grid;
+  gap: 14px;
+  text-align: left;
+}
+
+.signup-form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.signup-form input {
+  padding: 10px 12px;
+  border: 1px solid #cfd8dc;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.signup-form input:focus {
+  outline: 2px solid var(--teal-dark);
+  outline-offset: 1px;
+}
+
+.signup-form small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.signup-form .send-button {
+  justify-self: start;
+}
+
+.signup-error {
+  margin: 0;
+  color: #b3261e !important;
+}
+
+.signup-notice {
+  margin: 0;
+}
+
+.welcome-card .signup-switch {
+  margin-top: 16px;
+}
