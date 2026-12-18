@@ -18,6 +18,8 @@ free 4-hour sandbox, or to your own AWS account after you approve a preview of e
   pull requests in them; a one-click stack gives it a limited role in your AWS account.
 - **Deploys safely:** a CloudFormation change set preview, Approve, a live log and the outputs.
   Delete from your account when you're done.
+- **Builds your site from its repo:** deploying a linked repo's site to your account builds it
+  there with CodeBuild and publishes it ([decision 008](docs/decisions/008-build-from-repo.md)).
 - **Scales and limits:** chat messages go through an SQS queue to at most 3 workers; per-user rate
   limits answer 429 when exceeded.
 

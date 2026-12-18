@@ -35,6 +35,7 @@ from .connections import AwsRoleIn, Connections, GitHubCallbackIn
 from .aws_deployer import AccountDeployer, StepFunctionsDeployer
 from .deploy_requests import DynamoRequestStore
 from .deploys import DeployRequestIn, DeployService, RejectIn
+from .site_builds import SiteBuilds
 from .dynamo import DynamoSessionStore
 from .github_app import GitHubApp
 from .github_pr import GitHub, PullRequestIn, PullRequestService, configured_repo
@@ -90,9 +91,11 @@ connections = Connections(chat.store.table, github_app,
 account_deployer = AccountDeployer(os.environ["ACCOUNT_STATE_MACHINE"], bucket,
                                    lambda user: connections.aws_session(user, 900)) \
     if os.environ.get("ACCOUNT_STATE_MACHINE") and bucket else None
+site_builds = SiteBuilds(lambda user: connections.aws_session(user, 900), connections.token_for, bucket) \
+    if github_app and account_deployer else None  # a site built from its repo in the user's account
 deploys = DeployService(DynamoRequestStore(os.environ["REQUESTS_TABLE"]), plans, deployer,
                         os.environ.get("SANDBOX_BOUNDARY_ARN", ""), S3SiteUploads(bucket) if bucket else None,
-                        account_deployer, connections.account_id) \
+                        account_deployer, connections.account_id, site_builds) \
     if os.environ.get("REQUESTS_TABLE") else None
 chat.deploys = deploys  # "delete my site" in the chat
 actions = ResourceActions(deploys, lambda user: connections.aws_session(user, 900), connections.account_id) \

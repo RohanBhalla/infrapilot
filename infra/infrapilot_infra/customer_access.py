@@ -8,10 +8,12 @@ It makes three things, all fixed names so InfraPilot can find them:
   with the user's own external ID (so nobody else using InfraPilot can point us at this account).
   It can only create, preview, run and delete `infrapilot-*` CloudFormation stacks (always through
   the deploy role below), put files in `infrapilot-*` buckets, send to `infrapilot-*` queues and
-  read status. It can't touch anything else in the account.
+  start `infrapilot-*` CodeBuild builds (a site built from its repo, decision 008) and read status.
+  It can't touch anything else in the account.
 - **InfraPilotDeploy**: what CloudFormation itself uses for those stacks. It can create the
   resource types InfraPilot generates (S3, SQS, OpenSearch, Lambda, CloudFront, API Gateway, ECR,
-  ECS with a small VPC, logs, alarms), with `infrapilot-*` names where the service has names.
+  ECS with a small VPC, logs, alarms, and a CodeBuild project that builds a site from its repo),
+  with `infrapilot-*` names where the service has names.
 - **InfraPilotBoundary**: the most any role made by an `infrapilot-*` stack can do; every such role
   must carry it.
 
@@ -32,7 +34,8 @@ STACK_NAME = "InfraPilotAccess"  # what the quick-create link names the stack
 TEMPLATE_KEY = "onboarding/infrapilot-access.json"
 # Bump when the template changes, so users can tell whether their stack needs an update.
 # 2: running an approved change set no longer requires the role condition AWS doesn't support there.
-TEMPLATE_VERSION = "2"
+# 3: builds a static site from its repo with CodeBuild in this account (decision 008).
+TEMPLATE_VERSION = "3"
 
 
 class CustomerAccessStack(Stack):
@@ -53,8 +56,12 @@ class CustomerAccessStack(Stack):
                 iam.PolicyStatement(actions=["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
                                     resources=[f"arn:{p}:logs:{r}:{a}:log-group:{name}",
                                                f"arn:{p}:logs:{r}:{a}:log-group:/aws/lambda/{name}"]),
-                iam.PolicyStatement(actions=["s3:GetObject", "s3:PutObject", "s3:ListBucket"],
+                iam.PolicyStatement(actions=["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject",
+                                             "s3:ListBucket", "s3:GetBucketAcl", "s3:GetBucketLocation"],
                                     resources=[f"arn:{p}:s3:::{name}", f"arn:{p}:s3:::{name}/*"]),
+                # A site's build clears its CloudFront cache after uploading.
+                iam.PolicyStatement(actions=["cloudfront:CreateInvalidation"],
+                                    resources=[f"arn:{p}:cloudfront::{a}:distribution/*"]),
                 iam.PolicyStatement(actions=["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage",
                                              "sqs:GetQueueAttributes"],
                                     resources=[f"arn:{p}:sqs:{r}:{a}:{name}"]),
@@ -86,7 +93,7 @@ class CustomerAccessStack(Stack):
                                          "iam:UntagRole", "iam:DeleteRole"], resources=[roles]),
             iam.PolicyStatement(actions=["iam:PassRole"], resources=[roles], conditions={"StringEquals": {
                 "iam:PassedToService": ["lambda.amazonaws.com", "scheduler.amazonaws.com",
-                                        "ecs-tasks.amazonaws.com"]}}),
+                                        "ecs-tasks.amazonaws.com", "codebuild.amazonaws.com"]}}),
             # First OpenSearch domain or ECS cluster in an account needs AWS's own role for it.
             iam.PolicyStatement(actions=["iam:CreateServiceLinkedRole"], resources=["*"], conditions={
                 "StringEquals": {"iam:AWSServiceName": ["opensearchservice.amazonaws.com", "ecs.amazonaws.com"]}}),
@@ -104,6 +111,9 @@ class CustomerAccessStack(Stack):
                                 resources=[f"arn:{p}:cloudwatch:{r}:{a}:alarm:{name}"]),
             iam.PolicyStatement(actions=["scheduler:*"], resources=[f"arn:{p}:scheduler:{r}:{a}:schedule/default/{name}"]),
             iam.PolicyStatement(actions=["ecr:*"], resources=[f"arn:{p}:ecr:{r}:{a}:repository/{name}"]),
+            iam.PolicyStatement(actions=["codebuild:CreateProject", "codebuild:UpdateProject", "codebuild:DeleteProject",
+                                         "codebuild:BatchGetProjects"],
+                                resources=[f"arn:{p}:codebuild:{r}:{a}:project/{name}"]),
             iam.PolicyStatement(actions=["ecs:*"], resources=[f"arn:{p}:ecs:{r}:{a}:cluster/{name}",
                                                               f"arn:{p}:ecs:{r}:{a}:service/{name}/*",
                                                               f"arn:{p}:ecs:{r}:{a}:task-definition/{name}:*"]),
@@ -173,6 +183,10 @@ class CustomerAccessStack(Stack):
                                 resources=[f"arn:{p}:sqs:{r}:{a}:{name}"]),
             iam.PolicyStatement(actions=["cloudfront:CreateInvalidation"],
                                 resources=[f"arn:{p}:cloudfront::{a}:distribution/*"]),
+            # A site built from its repo: start its build and read how it went (decision 008).
+            iam.PolicyStatement(actions=["codebuild:StartBuild", "codebuild:BatchGetBuilds",
+                                         "codebuild:BatchGetProjects"],
+                                resources=[f"arn:{p}:codebuild:{r}:{a}:project/{name}"]),
             # Status: where a container is running.
             iam.PolicyStatement(actions=["ecs:ListTasks", "ecs:DescribeTasks", "ec2:DescribeNetworkInterfaces"],
                                 resources=["*"]),

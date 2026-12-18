@@ -31,6 +31,9 @@ We accept two things from users, and nothing that runs in our account:
 We **don't** run users' code: no uploaded Lambda code and no building from a repo
 (CodeBuild). If we ever add them, they are team-only, like ECS and EKS.
 
+(Since [decision 008](008-build-from-repo.md), a site deployed to the user's *own* account is
+built from its repo there, never in ours.)
+
 ## Why
 
 - Repo context fixes the clumsy questions ("which folder has the built site?") with almost no

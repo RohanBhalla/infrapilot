@@ -27,6 +27,9 @@ queues so it scales. One PR per step, each deployed and tested before the next.
 - [x] 7. Emails to users about their requests (TA feedback: tell users when things happen): deployed (with outputs), failed (with the reason), change preview ready, deleted, and "ends within the hour" (the janitor marks it once). The requests table's stream feeds a notifier Lambda that emails through SES; off until deployed with `-c notifyFrom=<sender>`
   - [ ] Deploy with a verified sender, verify the team's addresses (SES sandbox), and try a sandbox: live, ending soon, deleted
 - [x] 8. A simpler sign-up: our own form asks only for an email and a password, then the emailed code, and makes the username in the background (the user pool refuses a username that looks like an email, and that can't change without replacing the pool). Sign in with your email
+- [x] 9. Build a site from its repo in the user's own account ([decision 008](decisions/008-build-from-repo.md)): a repo snapshot through the GitHub App, a CodeBuild project in the site's stack (scoped role with the boundary), npm/yarn/pnpm build, upload and cache clear; the card shows the build and its logs. Access template version 3
+  - [ ] Users update their InfraPilotAccess stack to version 3 (Update stack, same template link)
+  - [ ] Try it end to end with obeano-landing in the personal account
 
 ## Earlier: users' own sites ([decision 006](decisions/006-user-code.md))
 

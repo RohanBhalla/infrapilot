@@ -229,6 +229,10 @@ class ChatService:
             return None, text + "\n\nSorry, something went wrong while writing the files. Please try again."
         if plan is None:
             return None, text + "\n\nWriting the files for this task isn't available yet."
+        if plan.intent == "deploy_static_site":  # deploying to the user's account builds it from the repo
+            from infrapilot_assistant.generators.static_site import site_source
+
+            plan.source = site_source(turn.params, getattr(turn.state, "repo", None))
         parts = [text, plan.summary]
         if plan.setup:
             parts.append("Before the first run:\n" + "\n".join(f"- {s}" for s in plan.setup))

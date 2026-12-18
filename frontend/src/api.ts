@@ -202,6 +202,11 @@ export type DeployRequest = {
   account_id?: string | null;
   /** The previewed changes (account deploys), shown before the user approves them. */
   changes?: { action: string; resource: string; type: string; replacement?: string | null }[];
+  /** A static site built from this repo (owner/name) in the user's account, and the build doing it. */
+  build_repo?: string | null;
+  build_id?: string | null;
+  /** Why the site isn't built from its repo after all (e.g. an older access stack). */
+  build_note?: string | null;
 };
 
 /** Where to send a site zip: a form POST straight to S3 on AWS, a PUT to the local API in dev. */

@@ -18,6 +18,7 @@ from infrapilot_assistant import sandbox
 from infrapilot_assistant.sandbox import Bundle, NotDeployable
 
 from . import site_zip
+from .site_builds import SnapshotError, repo_key
 from .artifacts import plan_key, site_key
 from .deploy_requests import ACTIVE, Conflict, DeployRequest, RequestStore, new_request_id
 from .schemas import utcnow
@@ -110,12 +111,14 @@ class DryRunDeployer:
 
 class DeployService:
     def __init__(self, requests: RequestStore, plans, deployer: Deployer, boundary_arn: str = LOCAL_BOUNDARY,
-                 uploads=None, account_deployer=None, account_of: Callable[[str], str] | None = None):
+                 uploads=None, account_deployer=None, account_of: Callable[[str], str] | None = None,
+                 builds=None):
         self.requests, self.plans, self.deployer, self.boundary_arn = requests, plans, deployer, boundary_arn
         self.uploads = uploads  # S3SiteUploads on AWS, InMemorySiteUploads locally (artifacts.py)
         # The user's own AWS account (TA feedback step 4): AccountDeployer, and account_of(user) ->
         # their connected account id (raises if they haven't connected one).
         self.account_deployer, self.account_of = account_deployer, account_of
+        self.builds = builds  # SiteBuilds: a site built from its repo in the user's account (decision 008)
 
     # Reading -------------------------------------------------------------------------------
 
@@ -138,11 +141,11 @@ class DeployService:
 
     # Changing ------------------------------------------------------------------------------
 
-    def _bundle(self, plan, request_id: str, account_id: str | None = None) -> Bundle:
+    def _bundle(self, plan, request_id: str, account_id: str | None = None, build: bool = False) -> Bundle:
         try:
             if account_id:
                 return sandbox.prepare(plan, request_id, f"arn:aws:iam::{account_id}:policy/InfraPilotBoundary",
-                                       target="account")
+                                       target="account", build=build)
             return sandbox.prepare(plan, request_id, self.boundary_arn)
         except NotDeployable as exc:
             raise NotDeployableError(str(exc)) from exc
@@ -165,7 +168,9 @@ class DeployService:
         bundle = self._bundle(plan, request_id, account_id)
         req = DeployRequest(id=request_id, user_id=user, session_id=session_id, message_id=message_id,
                             plan_key=key, intent=plan.intent, summary=plan.summary.split("\n", 1)[0],
-                            stack_name=bundle.stack_name, target=target, account_id=account_id)
+                            stack_name=bundle.stack_name, target=target, account_id=account_id,
+                            build_repo=plan.source.repo if (account_id and plan.source and self.builds is not None
+                                                            and plan.intent == "deploy_static_site") else None)
         self.requests.create(req)
         log.info("deploy requested", extra={"request_id": req.id, "intent": req.intent})
         return req
@@ -223,7 +228,10 @@ class DeployService:
         plan = self.plans.load(req.plan_key)
         if plan is None:  # plans expire after 30 days
             raise NotFound("this plan has expired; ask for it again")
-        bundle = self._bundle(plan, req.id, req.account_id if req.target == "account" else None)
+        build = self._build_from_repo(user, req) if req.target == "account" and req.status == "pending" else False
+        bundle = self._bundle(plan, req.id, req.account_id if req.target == "account" else None, build=build)
+        if build:
+            bundle.source_zip = repo_key(req.id)
         if req.site_files:
             if not (self.uploads and self.uploads.exists(req.id)):  # uploads are deleted after a day
                 raise NotFound("Your uploaded site has expired. Upload the zip again.")
@@ -249,6 +257,29 @@ class DeployService:
             self.requests.release(user, req.id)  # nothing was created
             return self.requests.get(req.id)
         return self.record(req.id, outcome) if outcome else req
+
+    def _build_from_repo(self, user: str, req: DeployRequest) -> bool:
+        """Whether this preview builds the site from its repo (decision 008). If it can't, the request
+        says why, and the site gets the placeholder page as before."""
+        if not req.build_repo or self.builds is None:
+            return False
+        if req.site_files:  # the user uploaded their own build: that wins
+            self.requests.transition(req.id, {"pending"}, build_repo=None, build_note=None)
+            return False
+        note = None
+        if not self.builds.can_build(user):
+            note = ("Your InfraPilot access stack is an older version that can't build sites. Update it from "
+                    "Setup (Update stack, same template link), then deploy again to build your site from its repo.")
+        else:
+            try:
+                self.builds.snapshot(user, req.id, req.build_repo)
+            except SnapshotError as exc:
+                note = f"InfraPilot couldn't download {req.build_repo}: {exc}."
+            except Exception:
+                log.exception("repo snapshot failed")
+                note = f"InfraPilot couldn't download {req.build_repo}. Try again."
+        self.requests.transition(req.id, {"pending"}, build_note=note)
+        return note is None
 
     def reject(self, user: str, request_id: str, feedback: str | None = None) -> DeployRequest:
         req = self.get(user, request_id)

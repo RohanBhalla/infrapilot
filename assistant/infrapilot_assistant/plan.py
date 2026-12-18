@@ -25,6 +25,16 @@ class Source(BaseModel):
     url: str
 
 
+class SiteSource(BaseModel):
+    """A static site's code: the GitHub repo the user linked, and how to build it. Deploying to the
+    user's own account builds it there with CodeBuild (decision 008)."""
+    repo: str                                   # owner/name
+    app_dir: str | None = None                  # where the package manager runs; None: the top of the repo
+    site_dir: str                               # the built site, from the top of the repo
+    package_manager: str | None = None          # npm, yarn or pnpm; None: plain files, nothing to build
+    node_version: str | None = None             # the repo's Node major version, if it says
+
+
 class Plan(BaseModel):
     intent: str
     params: dict[str, Any]
@@ -35,6 +45,7 @@ class Plan(BaseModel):
     validations: list[Validation] = Field(default_factory=list)
     citations: list[Source] = Field(default_factory=list)
     estimated_cost_note: str | None = None
+    source: SiteSource | None = None            # a static site from a linked repo (decision 008)
 
     @property
     def valid(self) -> bool:
