@@ -17,6 +17,7 @@ import { Setup, setupSkipped, takeGitHubCallback } from "./onboarding";
 import { History, ReplyActions, hasWorkflow } from "./deploy";
 import { downloadAll } from "./download";
 import { FileBlock } from "./files";
+import { SignUpCard } from "./signup";
 import { INTENT_NAME, Icon, intentIcon } from "./icons";
 
 const SESSION_KEY = "infrapilot.sessionId";
@@ -107,6 +108,7 @@ export default function App() {
   const transcriptRef = useRef<HTMLElement>(null);
   const sendIdRef = useRef(0);
   const [view, setView] = useState<"chat" | "deploys" | "setup">("chat");
+  const [signingUp, setSigningUp] = useState(false);
   const [conns, setConns] = useState<Connections | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -445,14 +447,22 @@ export default function App() {
             <div className="system-note">Configure the Cognito app settings to enable sign-in.</div>
           ) : authLoading ? (
             <div className="system-note">Checking your sign-in…</div>
+          ) : !signedIn && signingUp ? (
+            <SignUpCard onSignIn={() => void handleSignIn()} onCancel={() => setSigningUp(false)} />
           ) : !signedIn ? (
             <div className="welcome-card">
               <div className="welcome-icon" aria-hidden="true">I</div>
               <h2>Sign in to InfraPilot</h2>
-              <p>Use your InfraPilot account to start a private chat session.</p>
+              <p>Sign in with your email and password to start a private chat session.</p>
               <button className="send-button" type="button" onClick={() => void handleSignIn()}>
                 Continue to sign in
               </button>
+              <p className="signup-switch">
+                New to InfraPilot?{" "}
+                <button className="link-button" type="button" onClick={() => setSigningUp(true)}>
+                  Create an account
+                </button>
+              </p>
             </div>
           ) : loadingSession ? (
             <div className="system-note">Starting your chat…</div>
