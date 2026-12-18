@@ -23,9 +23,9 @@ import re
 import yaml
 from pydantic import BaseModel, Field
 
-from . import samples
+from . import samples, site_build
 from .generators import lambda_function
-from .plan import Plan
+from .plan import Plan, SiteSource
 
 STACK_PREFIX = "ip-sbx-"
 ACCOUNT_PREFIX = "infrapilot-"  # stacks in a user's own account (customer_access.py)
@@ -67,6 +67,7 @@ ACCOUNT_RESOURCE_TYPES = (RESOURCE_TYPES - {"AWS::ECS::Service"}) | {
     "AWS::SQS::QueuePolicy",
     "AWS::OpenSearchService::Domain",
     "AWS::CloudWatch::Alarm",
+    "AWS::CodeBuild::Project",  # builds a static site from the user's repo (site_build.py)
 }
 
 ACCOUNT_PAGE = """<!doctype html>
@@ -77,6 +78,18 @@ ACCOUNT_PAGE = """<!doctype html>
 <h1>Your site is live</h1>
 <p>InfraPilot created this S3 + CloudFront site in your AWS account. Replace this page with your
 own build: upload it from InfraPilot, or push to your repo and let the generated workflow do it.</p>
+</body>
+</html>
+"""
+
+BUILDING_PAGE = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30"><title>Building your site</title></head>
+<body style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1rem">
+<h1>Your site is being built</h1>
+<p>InfraPilot is building your site from its repo in your AWS account. It usually takes 2 to 4 minutes;
+this page reloads by itself.</p>
 </body>
 </html>
 """
@@ -113,6 +126,10 @@ class Bundle(BaseModel):
     # CodeBuild and pushed to the stack's repository before the service is started.
     build_files: dict[str, str] = Field(default_factory=dict)
     app_port: int | None = None
+    # A static site built from the user's repo in their own account (decision 008): the repo and how
+    # to build it, and the repo snapshot in the artifacts bucket that goes to the stack's SourceBucket.
+    site_build: SiteSource | None = None
+    source_zip: str | None = None
 
     def template_body(self) -> str:
         return json.dumps(self.template, separators=(",", ":"))
@@ -190,9 +207,11 @@ def _container_build(plan: Plan) -> tuple[dict[str, str], int]:
     return build, int(port.group(1))
 
 
-def prepare(plan: Plan, request_id: str, boundary_arn: str, target: str = "sandbox") -> Bundle:
+def prepare(plan: Plan, request_id: str, boundary_arn: str, target: str = "sandbox",
+            build: bool = False) -> Bundle:
     """The bundle for a plan: a sandbox in the team account, or `target="account"` for the user's own
-    account (an `infrapilot-*` stack, through their InfraPilotAccess role). NotDeployable says why not."""
+    account (an `infrapilot-*` stack, through their InfraPilotAccess role). NotDeployable says why not.
+    `build`: a static site with a linked repo is built from it in the user's account (decision 008)."""
     account = target == "account"
     name = stack_name(request_id, target)
     where = "your account" if account else "the sandbox"
@@ -218,6 +237,11 @@ def prepare(plan: Plan, request_id: str, boundary_arn: str, target: str = "sandb
         raise NotDeployable("This plan needs " + ", ".join(required) + " (for example a certificate for a "
                             f"custom domain), which {where} can't provide. Ask for it without that to try it here.")
 
+    building = account and build and plan.intent == "deploy_static_site" and plan.source is not None
+    if building:
+        site_build.add_build(template, plan.source)
+        resources = template["Resources"]
+
     for resource in resources.values():
         if resource.get("Type") == "AWS::IAM::Role":
             resource.setdefault("Properties", {})["PermissionsBoundary"] = boundary_arn
@@ -225,8 +249,10 @@ def prepare(plan: Plan, request_id: str, boundary_arn: str, target: str = "sandb
 
     bundle = Bundle(request_id=request_id, stack_name=name, template=template)
     if plan.intent == "deploy_static_site":
-        bundle.uploads = {"index.html": ACCOUNT_PAGE if account else SAMPLE_PAGE}
+        bundle.uploads = {"index.html": BUILDING_PAGE if building else ACCOUNT_PAGE if account else SAMPLE_PAGE}
         bundle.upload_to = "BucketName"
+        if building:
+            bundle.site_build = plan.source
     if "AWS::OpenSearchService::Domain" in types and "DomainName" in (template.get("Parameters") or {}):
         # A domain's name is its ARN, and the deploy role only manages `infrapilot-*` domains: name it
         # after the stack (21 characters, within OpenSearch's 28).

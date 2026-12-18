@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from ..plan import Plan, PlanFile, Source
+from ..plan import Plan, PlanFile, SiteSource, Source
 from . import pins, validate
 from .github_actions import OIDC_DOCS, _aws_login, _indent, _scalar, app_folder, in_folder, step
 
@@ -332,10 +332,9 @@ def _is_yes(value) -> bool:
     return value is True or str(value).lower() in ("true", "yes", "1")
 
 
-def generate(params: dict, versions: dict | None = None) -> Plan:
-    v = versions or {}
-    notes: list[str] = []
-
+def folders(params: dict, notes: list[str] | None = None) -> tuple[str | None, str]:
+    """(app folder or None for the top, built site folder from the top of the repo)."""
+    notes = [] if notes is None else notes
     site_dir = str(params.get("source_dir") or "dist").strip().strip("/").removeprefix("./") or "dist"
     if not SITE_DIR.fullmatch(site_dir) or ".." in site_dir.split("/"):
         notes.append(f"`{params.get('source_dir')}` doesn't look like a folder path, so I used `dist`.")
@@ -343,6 +342,35 @@ def generate(params: dict, versions: dict | None = None) -> Plan:
     app_dir = app_folder(params.get("app_dir"), notes)
     if app_dir and not (site_dir == app_dir or site_dir.startswith(app_dir + "/")):
         site_dir = f"{app_dir}/{site_dir}"  # the build folder is inside the app's folder
+    return app_dir, site_dir
+
+
+def site_source(params: dict, repo: dict | None) -> SiteSource | None:
+    """How to build this site from the repo the user linked (decision 008), or None if there's no
+    repo read or nothing sensible to publish."""
+    repo = repo or {}
+    m = re.fullmatch(r"github\.com/([\w.-]+)/([\w.-]+)", str(repo.get("repo") or ""))
+    if not m or repo.get("error"):
+        return None
+    facts = repo.get("facts") or {}
+    app_dir, site_dir = folders(params)
+    framework = params.get("framework") or "plain"
+    if framework in BUILT:
+        pm = facts.get("package_manager") if facts.get("package_manager") in ("npm", "yarn", "pnpm") else "npm"
+    elif site_dir in (".", app_dir):  # plain files at the top: publishing them would publish the whole repo
+        return None
+    else:
+        pm = None
+    version = str(facts.get("runtime_version") or "")
+    return SiteSource(repo=f"{m.group(1)}/{m.group(2)}", app_dir=app_dir, site_dir=site_dir, package_manager=pm,
+                      node_version=version if version.isdigit() else None)
+
+
+def generate(params: dict, versions: dict | None = None) -> Plan:
+    v = versions or {}
+    notes: list[str] = []
+
+    app_dir, site_dir = folders(params, notes)
     framework = params.get("framework") or "plain"
     spa = _is_yes(params.get("spa_routing"))
     ci = _is_yes(params.get("ci_deploy"))

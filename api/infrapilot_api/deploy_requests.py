@@ -73,6 +73,10 @@ class DeployRequest(BaseModel):
     account_id: str | None = Field(None, description="The user's AWS account, for target=account")
     changes: list[dict] = Field(default_factory=list, description="The previewed change set: what each "
                                 "resource will do (Add, Modify, Remove) and whether it's replaced")
+    build_repo: str | None = Field(None, description="A static site built from this repo (owner/name) in the "
+                                                     "user's account (decision 008)")
+    build_id: str | None = Field(None, description="The CodeBuild build that's building it")
+    build_note: str | None = Field(None, description="Why the site isn't built from its repo, when it was meant to be")
 
 
 class Conflict(Exception):

@@ -144,12 +144,20 @@ function SiteUpload({ request, busy, onChange }: { request: DeployRequest; busy:
 
   return (
     <div className="deploy-upload">
-      <label htmlFor={`site-${request.id}`}>Your site (optional)</label>
-      <p className="deploy-muted">
-        {request.site_files
-          ? `Deploying your site: ${request.site_files} files, ${size(request.site_bytes ?? 0)}.`
-          : "Without a zip, a sample page is deployed. Zip your built site (the dist/ or build/ folder, with index.html), up to 20 MB."}
-      </p>
+      <label htmlFor={`site-${request.id}`}>Your site</label>
+      {request.build_repo && !request.site_files ? (
+        <p className="deploy-build">
+          <Icon name="githubactions" size={14} /> InfraPilot builds <strong>{request.build_repo}</strong> in your AWS
+          account and publishes it (CodeBuild, about 1¢ a build, billed to your account). Or upload a zip of your
+          build below to use that instead.
+        </p>
+      ) : (
+        <p className="deploy-muted">
+          {request.site_files
+            ? `Deploying your site: ${request.site_files} files, ${size(request.site_bytes ?? 0)}.`
+            : "Without a zip, a sample page is deployed. Zip your built site (the dist/ or build/ folder, with index.html), up to 20 MB."}
+        </p>
+      )}
       <input
         ref={input}
         id={`site-${request.id}`}
@@ -406,11 +414,25 @@ export function RequestCard({ request, plan, onChange, onFeedback }: CardProps) 
         <p className="deploy-muted">CloudFormation is working out what this will create in your account…</p>
       )}
 
+      {request.build_note && ["previewing", "review", "deploying", "deployed"].includes(status) && (
+        <p className="deploy-note">{request.build_note}</p>
+      )}
+
+      {status === "deploying" && request.build_id && (
+        <p className="deploy-build">
+          <Icon name="githubactions" size={14} /> Building <strong>{request.build_repo}</strong> in your AWS account
+          and uploading it. This usually takes 2 to 4 minutes…
+        </p>
+      )}
+
       {status === "review" && (
         <>
           <p>
             This is exactly what will happen in account <strong>{request.account_id}</strong>. Nothing has been
             created yet.
+            {request.build_repo && !request.build_note
+              ? ` Once it's created, InfraPilot builds ${request.build_repo} there and publishes it.`
+              : ""}
           </p>
           <table className="deploy-changes">
             <thead>

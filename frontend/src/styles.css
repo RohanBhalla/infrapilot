@@ -1374,3 +1374,33 @@ a.copy-button {
 .action-row .send-button {
   padding: 8px 10px;
 }
+
+/* A static site built from its repo in the user's account (decision 008). */
+.deploy-build {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 9px 11px;
+  border: 1px solid #cfe7e2;
+  border-radius: 10px;
+  background: #f2faf8;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.deploy-build .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.deploy-note {
+  margin: 6px 0;
+  padding: 9px 11px;
+  border: 1px solid #f0dca8;
+  border-radius: 10px;
+  background: #fdf8ea;
+  color: #6b5414;
+  font-size: 13px;
+  line-height: 1.5;
+}

@@ -88,3 +88,16 @@ def test_running_an_approved_change_set_has_no_unsupported_role_condition(t):
     for st in access_statements(t):
         if "cloudformation:ExecuteChangeSet" in as_list(st["Action"]):
             assert "Condition" not in st and "stack/infrapilot-*/*" in str(st["Resource"])
+
+
+def test_version_3_lets_infrapilot_build_a_site_only_in_infrapilot_projects(t):
+    """Decision 008: the access role starts builds and the deploy role makes projects, both only infrapilot-*."""
+    assert t["Outputs"]["Version"]["Value"] == "3"
+    starts = [st for st in access_statements(t) if "codebuild:StartBuild" in as_list(st["Action"])]
+    assert len(starts) == 1 and "project/infrapilot-*" in str(starts[0]["Resource"])
+    deploy = role(t, "InfraPilotDeploy")
+    statements = t["Resources"][deploy["ManagedPolicyArns"][0]["Ref"]]["Properties"]["PolicyDocument"]["Statement"]
+    creates = [st for st in statements if "codebuild:CreateProject" in as_list(st["Action"])]
+    assert len(creates) == 1 and "project/infrapilot-*" in str(creates[0]["Resource"])
+    passes = next(st for st in statements if "iam:PassRole" in as_list(st["Action"]))
+    assert "codebuild.amazonaws.com" in passes["Condition"]["StringEquals"]["iam:PassedToService"]
